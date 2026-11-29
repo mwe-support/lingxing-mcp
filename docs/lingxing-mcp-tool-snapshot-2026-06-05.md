@@ -1,6 +1,6 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-11-29 15:35:00
+Generated: 2026-11-29 16:07:23
 Source: LingxingMCPApplication built-in role defaults
 Registered tools: 114
 
@@ -278,7 +278,7 @@ Registered tools: 114
 | 68 | `lingxing_exp_ads_sp_placement_report` | `endpoint_spec` | `ad_report` | sid, report_date | profile_id, show_detail | `/pb/openapi/newad/campaignPlacementReports` | 限流：endpoint /pb/openapi/newad/campaignPlacementReports，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：SP 广告位日报。 |
 | 69 | `lingxing_exp_ads_sp_purchased_asin_report` | `endpoint_spec` | `ad_report` | sid, report_date | profile_id, show_detail | `/pb/openapi/newad/asinReports` | 限流：endpoint /pb/openapi/newad/asinReports，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：SP 已购买 ASIN 报表。 |
 | 70 | `lingxing_exp_finance_report_seller` | `endpoint_spec` | `profit_report` | sid, start_date, end_date | currency_code, monthly_query, order_status | `/bd/profit/report/open/report/seller/list` | 限流：endpoint /bd/profit/report/open/report/seller/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：结算利润报表店铺视角；按天 YYYY-MM-DD，跨度最多 31 天；monthly_query=true 时用 YYYY-MM 且起止同月。 |
-| 71 | `lingxing_fba_shipments` | `manual` | `manual` | sids, start_date, end_date | shipment_ids, shipment_statuses, updated_start_date, updated_end_date, include, offset, limit | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /erp/sc/data/fba_report/shipmentList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。 |
+| 71 | `lingxing_fba_shipments` | `manual` | `manual` | sids, start_date, end_date | shipment_ids, shipment_statuses, updated_start_date, updated_end_date, include, offset, limit | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /erp/sc/data/fba_report/shipmentList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品签收差额、参考编号和物流、STA 详情、装箱和到货流水。 |
 | 72 | `lingxing_fba_stock_aggregate` | `endpoint_spec` | `stock` | sid, start_month, end_month | None | `/cost/center/openApi/fba/gather/query` | 限流：endpoint /cost/center/openApi/fba/gather/query，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | FBA 库存新报表汇总。 |
 | 73 | `lingxing_fba_stock_detail` | `endpoint_spec` | `stock` | sid, start_month, end_month | None | `/cost/center/openApi/fba/detail/query` | 限流：endpoint /cost/center/openApi/fba/detail/query，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | FBA 库存新报表明细。 |
 | 74 | `lingxing_fba_warehouse_detail` | `endpoint_spec` | `warehouse` | sid | search_field, search_value, cid, bid, attribute, asin_principal, status, senior_search_list, fulfillment_channel_type, is_hide_zero_stock, is_parant_asin_merge, is_contain_del_ls, query_fba_storage_quantity_list | `/basicOpen/openapi/storage/fbaWarehouseDetail` | 限流：endpoint /basicOpen/openapi/storage/fbaWarehouseDetail，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按 ASIN、MSKU、SKU、FNSKU 等字段查询领星 FBA 仓库库存明细，用于获取可售、在途、调仓和调查中等库存字段。 |
@@ -3466,7 +3466,7 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。
+- Description: 按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品签收差额、参考编号和物流、STA 详情、装箱和到货流水。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /erp/sc/data/fba_report/shipmentList, /amzStaServer/openapi/inbound-shipment/shipmentDetailList, /amzStaServer/openapi/inbound-shipment/listShipmentBoxes, /erp/sc/routing/fba/shipment/boxInfo, /erp/sc/data/fba_report/receivedInventory
@@ -3540,12 +3540,13 @@ Registered tools: 114
         "type": "string",
         "enum": [
           "items",
+          "logistics",
           "sta_detail",
           "boxes",
           "receipts"
         ]
       },
-      "description": "可展开的明细。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
+      "description": "items 含逐商品行签收差额，不合并同 SKU；logistics 含参考编号、地址摘要和追踪单据，不增加上游请求。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
     },
     "offset": {
       "type": "integer",

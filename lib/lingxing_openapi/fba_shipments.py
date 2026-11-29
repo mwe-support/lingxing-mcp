@@ -18,7 +18,8 @@ STA_BOXES = "/amzStaServer/openapi/inbound-shipment/listShipmentBoxes"
 BOXES = "/erp/sc/routing/fba/shipment/boxInfo"
 RECEIPTS = "/erp/sc/data/fba_report/receivedInventory"
 FBA_SHIPMENT_ENDPOINTS = (LIST, STA_DETAIL, STA_BOXES, BOXES, RECEIPTS)
-SECTIONS = ("items", "sta_detail", "boxes", "receipts")
+SECTIONS = ("items", "logistics", "sta_detail", "boxes", "receipts")
+DETAIL_SECTIONS = {"sta_detail", "boxes", "receipts"}
 STATUSES = (
     "UNCONFIRMED", "IN_TRANSIT", "DELIVERED", "CHECKED_IN", "ABANDONED",
     "DELETED", "CLOSED", "CANCELLED", "WORKING", "RECEIVING", "SHIPPED", "READY_TO_SHIP",
@@ -85,11 +86,127 @@ def _sid(value: Any) -> int:
     raise LingxingRequestError("无法验证 FBA 货件的店铺 SID")
 
 
-def _sum_units(rows: list[dict], key: str) -> int | None:
-    values = [row.get(key) for row in rows]
-    if not values or any(not re.fullmatch(r"-?[0-9]{1,19}", str(value)) for value in values):
+def _units(value: Any) -> int | None:
+    if type(value) not in (str, int) or not re.fullmatch(r"-?[0-9]{1,19}", str(value)):
         return None
-    return sum(int(value) for value in values)
+    return int(value)
+
+
+def _sum_units(rows: list[dict], key: str) -> int | None:
+    if not rows:
+        return None
+    total = 0
+    for row in rows:
+        units = _units(row.get(key))
+        if units is None:
+            return None
+        total += units
+    return total
+
+
+def _difference(declared: int | None, received: int | None) -> int | None:
+    return declared - received if declared is not None and received is not None else None
+
+
+def _item_preview(rows: list[dict]) -> dict:
+    preview = _preview(rows, ITEM_FIELDS)
+    for row in preview["rows"]:
+        row["quantity_difference"] = _difference(
+            _units(row.get("quantity_shipped")), _units(row.get("quantity_received")),
+        )
+    return preview
+
+
+def _text(value: Any) -> str | None:
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _address_summary(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    address = {}
+    for key in ("country_code", "state_or_province_code", "city", "postal_code"):
+        field = _text(value.get(key))
+        if field is not None:
+            address[key] = field
+    return address or None
+
+
+def _parcel_tracking(list_row: dict, sta_row: dict | None, sta_unavailable: bool) -> dict:
+    valid_source = False
+    invalid = sta_unavailable
+    boxes: set[str] = set()
+    packages: dict[tuple[str, str], dict] = {}
+    sources = [list_row.get("tracking_number_list")]
+    if sta_row is not None:
+        sources.append(sta_row.get("trackingNumberList"))
+    for raw in sources:
+        if not isinstance(raw, list):
+            invalid = True
+            continue
+        valid_source = True
+        for row in raw:
+            if not isinstance(row, dict):
+                invalid = True
+                continue
+            box_id = _text(row.get("box_id")) or _text(row.get("boxId"))
+            if not box_id:
+                invalid = True
+                continue
+            boxes.add(box_id)
+            for key in ("tracking_number", "trackingNumber", "tractracking_numberkingNumber"):
+                value = row.get(key)
+                if value is not None and not isinstance(value, str):
+                    invalid = True
+                tracking_number = _text(value)
+                if tracking_number:
+                    packages[box_id, tracking_number] = {"box_id": box_id, "tracking_number": tracking_number}
+    if not valid_source or (invalid and not packages):
+        return {"status": "unavailable", "packages": None}
+    tracked_boxes = Counter(box_id for box_id, _ in packages)
+    missing = len(boxes - tracked_boxes.keys())
+    conflicts = sum(count > 1 for count in tracked_boxes.values())
+    if not packages:
+        status = "no_data"
+    else:
+        status = "partial" if invalid or missing or conflicts else "available"
+    return {
+        "status": status,
+        "packages": _preview(list(packages.values()), "box_id tracking_number"),
+        "missing_box_count": missing,
+        "conflicting_box_count": conflicts,
+    }
+
+
+def _logistics(list_row: dict, sta_row: dict | None, sta_status: str) -> dict:
+    sta = sta_row or {}
+    mode = _text(sta.get("shippingMode")) or _text(list_row.get("shipping_mode"))
+    if mode == "GROUND_SMALL_PARCEL":
+        tracking = {"kind": "small_parcel", **_parcel_tracking(list_row, sta_row, sta_row is None and sta_status == "unavailable")}
+    elif mode in {"FREIGHT_LTL", "FREIGHT_FTL"}:
+        bill_of_lading = _text(list_row.get("bill_of_lading_number"))
+        pro_number = _text(list_row.get("freight_bill_number"))
+        pickup_id = _text(sta.get("pickUpId"))
+        tracking = {
+            "kind": "freight",
+            "status": "available" if any((bill_of_lading, pro_number, pickup_id)) else "no_data",
+            "bill_of_lading_number": bill_of_lading,
+            "pro_number": pro_number,
+            "pickup_id": pickup_id,
+            "pickup_status": ("available" if pickup_id else "no_data") if sta_row is not None else sta_status,
+        }
+    else:
+        tracking = {"kind": "unknown", "status": "unverified_type"}
+    return {
+        "amazon_reference_id": _text(sta.get("amazonReferenceId")) or _text(list_row.get("reference_id")),
+        "carrier_method_name": _text(list_row.get("alpha_name")),
+        "carrier_method_code": _text(sta.get("alphaCode")) or _text(list_row.get("alpha_code")),
+        "shipping_mode": mode,
+        "shipping_solution": _text(sta.get("shippingSolution")) or _text(list_row.get("shipping_solution")),
+        "ship_from": _address_summary(list_row.get("ship_from_address")),
+        "ship_to": _address_summary(list_row.get("ship_to_address")),
+        "tracking": tracking,
+    }
 
 
 def _sta_row(client: LingxingOpenAPIClient, path: str, shipment: dict) -> dict:
@@ -147,7 +264,7 @@ def query_fba_shipments(client: LingxingOpenAPIClient, args: dict[str, Any]) -> 
         raise LingxingConfigError("shipment_ids 最多 50 个有效货件单号")
     if set(statuses) - set(STATUSES) or include - set(SECTIONS):
         raise LingxingConfigError("shipment_statuses 或 include 含有未知值")
-    if include - {"items"} and not 1 <= len(ids) <= 10:
+    if include & DETAIL_SECTIONS and not 1 <= len(ids) <= 10:
         raise LingxingConfigError("展开 STA、装箱或到货流水时必须指定 1 到 10 个货件单号")
     offset, limit = args.get("offset", 0), args.get("limit", 50)
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
@@ -182,6 +299,7 @@ def query_fba_shipments(client: LingxingOpenAPIClient, args: dict[str, Any]) -> 
         warnings.append(notice)
 
     shipments = []
+    matched_rows = []
     seen = set()
     requested_ids = set(ids)
     skipped_awd = 0
@@ -212,30 +330,38 @@ def query_fba_shipments(client: LingxingOpenAPIClient, args: dict[str, Any]) -> 
         else:
             declared, received = _sum_units(items, "quantity_shipped"), _sum_units(items, "quantity_received")
             shipment.update(item_count=len(items), quantity_declared=declared, quantity_received=received,
-                            quantity_difference=declared - received if declared is not None and received is not None else None)
+                            quantity_difference=_difference(declared, received))
             if "items" in include:
-                shipment["items"] = _preview(items, ITEM_FIELDS)
+                shipment["items"] = _item_preview(items)
         shipments.append(shipment)
+        matched_rows.append(row)
     next_offset = offset + len(upstream_rows)
     has_more = bool(upstream_rows) and (next_offset < total if total is not None else len(upstream_rows) >= limit)
     if not upstream_rows and total is not None and offset < total:
         raise LingxingRequestError("FBA 货件列表分页提前结束", endpoint=LIST)
-    if include - {"items"} and (len(shipments) > 10 or has_more or offset):
+    if include & DETAIL_SECTIONS and (len(shipments) > 10 or has_more or offset):
         raise LingxingConfigError("货件明细需要在单页确认全部匹配项；请缩小货件单号或店铺范围，并从 offset=0 开始")
 
     receipt_stores = defaultdict(list)
     id_counts = Counter(row["shipment_id"] for row in upstream_rows)
-    for shipment in shipments:
+    for shipment, list_row in zip(shipments, matched_rows):
+        sta_row = None
+        sta_status = "not_applicable" if shipment["is_sta"] == "0" else "not_queried"
         if "sta_detail" in include:
             if shipment["is_sta"] != "1":
                 warn(shipment, "sta_detail", "not_applicable" if shipment["is_sta"] == "0" else "unverified_type")
+                if shipment["is_sta"] is None:
+                    sta_status = "unavailable"
             else:
                 try:
-                    row = _sta_row(client, STA_DETAIL, shipment)
-                    shipment["sta_detail"] = _select(row, "alphaCode startDate endDate shipingTime shippingMode shippingSolution warehouseId")
-                    shipment["sta_detail"]["items"] = _preview(_rows(row.get("itemList")), "asin fnsku msku sku productName quantity")
+                    sta_row = _sta_row(client, STA_DETAIL, shipment)
+                    shipment["sta_detail"] = _select(sta_row, "alphaCode startDate endDate shipingTime shippingMode shippingSolution warehouseId")
+                    shipment["sta_detail"]["items"] = _preview(_rows(sta_row.get("itemList")), "asin fnsku msku sku productName quantity")
                 except LingxingClientError as error:
+                    sta_status = "unavailable"
                     warn(shipment, "sta_detail", "unavailable", error)
+        if "logistics" in include or "sta_detail" in include:
+            shipment["logistics"] = _logistics(list_row, sta_row, sta_status)
         if "boxes" in include:
             if shipment["is_sta"] == "0" and id_counts[shipment["shipment_id"]] != 1:
                 warn(shipment, "boxes", "ambiguous_shipment_id")

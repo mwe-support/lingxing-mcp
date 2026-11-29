@@ -687,7 +687,7 @@ class LingxingMCPApplication:
                 name="lingxing_fba_shipments",
                 description=(
                     "按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。"
-                    "可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。"
+                    "可按货件单号、状态、修改日期过滤；按需展开商品签收差额、参考编号和物流、STA 详情、装箱和到货流水。"
                 ),
                 input_schema={
                     "type": "object",
@@ -701,7 +701,10 @@ class LingxingMCPApplication:
                         "updated_end_date": {"type": "string", "format": "date", "description": "修改日期终点，不包含当天。"},
                         "include": {
                             "type": "array", "items": {"type": "string", "enum": list(FBA_SHIPMENT_SECTIONS)},
-                            "description": "可展开的明细。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。",
+                            "description": (
+                                "items 含逐商品行签收差额，不合并同 SKU；logistics 含参考编号、地址摘要和追踪单据，不增加上游请求。"
+                                "STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
+                            ),
                         },
                         "offset": {"type": "integer", "minimum": 0, "default": 0},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
