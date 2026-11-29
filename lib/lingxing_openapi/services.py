@@ -17,6 +17,7 @@ from .client import DEFAULT_TOKEN_CACHE, LingxingOpenAPIClient, DownloadedFile, 
 from .endpoint_specs import ENDPOINT_SPECS_BY_NAME, EndpointSpec
 from .errors import LingxingClientError, LingxingConfigError
 from .multi_channel_orders import MultiChannelOrderQuery, query_multi_channel_orders
+from .fba_shipments import query_fba_shipments
 from .promotions import (
     active_promotions_for_target,
     build_promotion_windows,
@@ -739,6 +740,9 @@ class LingxingOpenAPIService:
 
     def multi_channel_orders(self, query: MultiChannelOrderQuery) -> dict[str, Any]:
         return query_multi_channel_orders(self.client, query)
+
+    def fba_shipments(self, args: dict[str, Any]) -> dict[str, Any]:
+        return query_fba_shipments(self.client, args)
 
     def promotion_listing(
         self,

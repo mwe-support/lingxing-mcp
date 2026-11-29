@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-11-16 12:37:36",
+  "generated_at": "2026-11-29 15:35:00",
   "source": "LingxingMCPApplication built-in role defaults",
-  "tool_count": 113,
+  "tool_count": 114,
   "roles": {
     "finance": [
       "lingxing_exp_finance_report_seller",
@@ -97,6 +97,7 @@
       "lingxing_exp_ads_sp_ad_group_report",
       "lingxing_exp_ads_sp_placement_report",
       "lingxing_exp_ads_sp_purchased_asin_report",
+      "lingxing_fba_shipments",
       "lingxing_fba_warehouse_detail",
       "lingxing_health_check",
       "lingxing_local_product_costs",
@@ -4532,6 +4533,173 @@
         },
         "required": [
           "sid",
+          "start_date",
+          "end_date"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lingxing_fba_shipments",
+      "origin": "manual",
+      "category": "manual",
+      "description": "按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。",
+      "required_args": [
+        "sids",
+        "start_date",
+        "end_date"
+      ],
+      "optional_args": [
+        "shipment_ids",
+        "shipment_statuses",
+        "updated_start_date",
+        "updated_end_date",
+        "include",
+        "offset",
+        "limit"
+      ],
+      "endpoint": null,
+      "docs_path": null,
+      "rate_limit_endpoints": [
+        "/erp/sc/data/fba_report/shipmentList",
+        "/amzStaServer/openapi/inbound-shipment/shipmentDetailList",
+        "/amzStaServer/openapi/inbound-shipment/listShipmentBoxes",
+        "/erp/sc/routing/fba/shipment/boxInfo",
+        "/erp/sc/data/fba_report/receivedInventory"
+      ],
+      "rate_limit_description": "限流：聚合工具，涉及 5 个 endpoint；最严格为 /erp/sc/data/fba_report/shipmentList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。",
+      "rate_limit_policies": [
+        {
+          "endpoint": "/erp/sc/data/fba_report/shipmentList",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/amzStaServer/openapi/inbound-shipment/shipmentDetailList",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/amzStaServer/openapi/inbound-shipment/listShipmentBoxes",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/erp/sc/routing/fba/shipment/boxInfo",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/erp/sc/data/fba_report/receivedInventory",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "description": "创建日期起点，包含当天。"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "description": "创建日期终点，不包含当天。"
+          },
+          "shipment_ids": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            }
+          },
+          "shipment_statuses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "UNCONFIRMED",
+                "IN_TRANSIT",
+                "DELIVERED",
+                "CHECKED_IN",
+                "ABANDONED",
+                "DELETED",
+                "CLOSED",
+                "CANCELLED",
+                "WORKING",
+                "RECEIVING",
+                "SHIPPED",
+                "READY_TO_SHIP"
+              ]
+            }
+          },
+          "updated_start_date": {
+            "type": "string",
+            "format": "date",
+            "description": "修改日期起点，和终点成对使用。"
+          },
+          "updated_end_date": {
+            "type": "string",
+            "format": "date",
+            "description": "修改日期终点，不包含当天。"
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "items",
+                "sta_detail",
+                "boxes",
+                "receipts"
+              ]
+            },
+            "description": "可展开的明细。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 50
+          }
+        },
+        "required": [
+          "sids",
           "start_date",
           "end_date"
         ],

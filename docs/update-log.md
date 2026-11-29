@@ -2,6 +2,16 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-11-29: FBA Shipment Query
+
+- Added `lingxing_fba_shipments`: read-only shipment list with optional item, STA detail, box, and receipt views. See [FBA shipment query](FBA/fba-shipments.md) for the API mapping and scope checks.
+- Removed tools: none. Built-in `operations` gains one tool (76 to 77); `minimal`, `finance`, and `restricted_operations` are unchanged. For the production role override, append only `lingxing_fba_shipments` to `operations`; do not change member tokens or other roles.
+- Isolated MCP calls verified two-page listing without duplicates across two authorized US storefronts. Both returned STA details, STA boxes, and historical receipt records. The sampled non-STA shipment returned an empty box list through the non-STA endpoint.
+- The official list returned a shipment for the wrong SID when queried by exact number; the MCP rejected the result without returning records or requesting details. A fixture also checks that receipt rows from other shipments are discarded even when the upstream SID echoes the authorized store.
+- Review follow-up: reject ambiguous non-STA boxes before sending the detail request; keep summary data on malformed receipt pagination; distinguish missing product data from empty arrays; project scalar fields only and preserve the separate STA local box ID.
+- Follow-up validation covers malformed box items and pallet lists, strict receipt pagination data, and read timeouts that leave the shipment summary intact.
+- Python compilation, 94 MCP and OpenAPI regression tests, role-policy checks, and the isolated two-store smoke test passed on the revised candidate. Tool snapshots contain 114 registered tools. The repository's separate release-audit script was unavailable.
+
 ## 2026-11-16
 
 ### Official API Contract Reconciliation

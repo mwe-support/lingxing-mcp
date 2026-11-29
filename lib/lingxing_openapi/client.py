@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 import zipfile
@@ -49,6 +50,11 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     "/erp/sc/data/seller/allMarketplace": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/mws/orders": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/mws/orderDetail": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/erp/sc/data/fba_report/shipmentList": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/erp/sc/data/fba_report/receivedInventory": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/erp/sc/routing/fba/shipment/boxInfo": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/amzStaServer/openapi/inbound-shipment/shipmentDetailList": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/amzStaServer/openapi/inbound-shipment/listShipmentBoxes": RateLimitRule(1.0, 1, "openapi_docs"),
     "/order/amzod/api/orderList": RateLimitRule(1.0, 1, "openapi_docs"),
     "/order/amzod/api/orderDetails/productInformation": RateLimitRule(1.0, 1, "openapi_docs"),
     "/order/amzod/api/orderDetails/logisticsInformation": RateLimitRule(1.0, 1, "openapi_docs"),
@@ -429,7 +435,10 @@ class LingxingOpenAPIClient:
                 headers = {str(key): str(value) for key, value in response.info().items()}
                 final_url = str(response.geturl() or request.full_url)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="ignore")
+            try:
+                detail = exc.read().decode("utf-8", errors="ignore")
+            except (OSError, HTTPException):
+                detail = ""
             raise LingxingTransportError(
                 f"HTTP {exc.code}: {detail or '空响应'}",
                 endpoint=endpoint,
@@ -441,6 +450,11 @@ class LingxingOpenAPIClient:
                 f"网络请求失败: {exc}",
                 endpoint=endpoint,
                 hint=hint_for_business_error(None, str(exc), endpoint),
+            ) from exc
+        except (OSError, HTTPException) as exc:
+            raise LingxingTransportError(
+                "读取领星响应超时" if isinstance(exc, TimeoutError) else "读取领星响应失败",
+                endpoint=endpoint,
             ) from exc
         return RawResponse(body=body, headers=headers, final_url=final_url)
 
@@ -542,7 +556,11 @@ class LingxingOpenAPIClient:
         }
 
     def _ensure_success(self, payload: dict[str, Any], endpoint: str) -> None:
+        if not isinstance(payload, dict):
+            raise LingxingRequestError("领星响应必须为 JSON 对象", endpoint=endpoint)
         code = payload.get("code")
+        if code is not None and type(code) not in (str, int):
+            raise LingxingRequestError("领星响应状态码格式无效", endpoint=endpoint)
         if code not in SUCCESS_CODES:
             message = payload.get("message") or payload.get("msg") or "未知错误"
             raise LingxingRequestError(
@@ -629,7 +647,20 @@ class LingxingOpenAPIClient:
         next_token_path: str | None = "next_token",
         pagination_mode: str = "offset",
         extra_headers: dict[str, str] | None = None,
+        strict_data_list: bool = False,
     ) -> PagedRows:
+        def rows_from(payload: dict[str, Any]) -> list[dict[str, Any]]:
+            data = extract_path_value(payload, data_path)
+            if not strict_data_list:
+                data = data or []
+            if not isinstance(data, list):
+                raise LingxingRequestError(
+                    f"{path} 返回 {data_path} 不是数组",
+                    endpoint=path,
+                    details=None if strict_data_list else {"payload": payload},
+                )
+            return data
+
         results: list[dict[str, Any]] = []
         page_count = 0
         total: int | None = None
@@ -645,13 +676,7 @@ class LingxingOpenAPIClient:
                 if next_token:
                     page_body["next_token"] = next_token
                 payload = self.post_json(path, page_body, extra_headers=extra_headers)
-                data = extract_path_value(payload, data_path) or []
-                if not isinstance(data, list):
-                    raise LingxingRequestError(
-                        f"{path} 返回 {data_path} 不是数组",
-                        endpoint=path,
-                        details={"payload": payload},
-                    )
+                data = rows_from(payload)
                 results.extend(data)
                 total_raw = extract_path_value(payload, total_path)
                 total = int(total_raw) if total_raw not in (None, "") else total
@@ -675,13 +700,7 @@ class LingxingOpenAPIClient:
                 page_body["page"] = page_number
                 page_body["page_size"] = page_size
                 payload = self.post_json(path, page_body, extra_headers=extra_headers)
-                data = extract_path_value(payload, data_path) or []
-                if not isinstance(data, list):
-                    raise LingxingRequestError(
-                        f"{path} 返回 {data_path} 不是数组",
-                        endpoint=path,
-                        details={"payload": payload},
-                    )
+                data = rows_from(payload)
                 results.extend(data)
                 total_raw = extract_path_value(payload, total_path)
                 total = int(total_raw) if total_raw not in (None, "") else total
@@ -697,13 +716,7 @@ class LingxingOpenAPIClient:
             page_body["offset"] = offset
             page_body["length"] = page_size
             payload = self.post_json(path, page_body, extra_headers=extra_headers)
-            data = extract_path_value(payload, data_path) or []
-            if not isinstance(data, list):
-                raise LingxingRequestError(
-                    f"{path} 返回 {data_path} 不是数组",
-                    endpoint=path,
-                    details={"payload": payload},
-                )
+            data = rows_from(payload)
             results.extend(data)
             total_raw = extract_path_value(payload, total_path)
             total = int(total_raw) if total_raw not in (None, "") else total

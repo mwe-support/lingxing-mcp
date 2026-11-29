@@ -58,6 +58,7 @@
 
 - 广告账号与基础数据：`lingxing_ad_accounts`、`lingxing_ads_portfolios`、`lingxing_ads_sp_*`、`lingxing_ads_sd_*`、`lingxing_ads_sb_*`
 - 广告报表与小时报表：SP/SD/SB 的 campaign、product ad、keyword、target、search term、hourly 工具
+- FBA 货件：`lingxing_fba_shipments`，见[查询参数和结果说明](../../docs/FBA/fba-shipments.md)（`operations`）
 - 店铺分析：`lingxing_profit_seller`、`lingxing_profit_asin`、`lingxing_profit_parent_asin`
 - 亚马逊源表：`lingxing_source_all_orders`、`lingxing_source_manage_inventory`、`lingxing_source_daily_inventory`、`lingxing_source_reserved_inventory`、`lingxing_source_transaction`
 - FBA / 补货：`lingxing_fba_stock_aggregate`、`lingxing_fba_stock_detail`、`lingxing_replenishment_summary`、`lingxing_replenishment_asin_info`
