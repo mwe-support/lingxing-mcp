@@ -36,7 +36,164 @@ class FbaShipmentTests(unittest.TestCase):
         self.assertEqual(result["meta"]["next_offset"], 1)
         self.assertEqual(result["data"][0]["quantity_difference"], 2)
         self.assertNotIn("items", result["data"][0])
+        self.assertNotIn("logistics", result["data"][0])
         self.assertNotIn("ship_from_address", result["data"][0])
+
+    def test_list_only_logistics_masks_addresses_and_maps_spd_tracking(self):
+        row = {
+            **LEGACY, "reference_id": "REF-1", "alpha_name": "Carrier method",
+            "alpha_code": "CARRIER", "shipping_mode": "GROUND_SMALL_PARCEL",
+            "shipping_solution": "USE_YOUR_OWN_CARRIER",
+            "ship_from_address": {"city": "Austin", "state_or_province_code": "TX",
+                                  "phone": "private", "address_line1": "private"},
+            "ship_to_address": {"country_code": "US", "postal_code": "01234",
+                                "city": {"email": "private"}, "doorplate": "private"},
+            "tracking_number_list": [
+                {"box_id": "BOX-1", "tractracking_numberkingNumber": "TRACK-1", "email": "private"},
+                {"box_id": "BOX-2", "tracking_number": "TRACK-2"},
+                {"box_id": "BOX-3", "tracking_number": ""},
+            ],
+        }
+        self.client.post_json.return_value = {"data": {"list": [row]}, "total": 3}
+        result = query_fba_shipments(self.client, {**ARGS, "include": ["logistics", "items"], "limit": 1})
+        self.assertEqual(result["meta"]["next_offset"], 1)
+        self.client.post_json.assert_called_once()
+        self.assertEqual(self.client.post_json.call_args.args[0], LIST)
+        self.client.paged_post_detailed.assert_not_called()
+        shipment = result["data"][0]
+        self.assertEqual(shipment["items"]["rows"][0]["quantity_difference"], 2)
+        detail = shipment["logistics"]
+        self.assertEqual(detail["amazon_reference_id"], "REF-1")
+        self.assertEqual(detail["carrier_method_name"], "Carrier method")
+        self.assertEqual(detail["ship_from"], {"city": "Austin", "state_or_province_code": "TX"})
+        self.assertEqual(detail["ship_to"], {"country_code": "US", "postal_code": "01234"})
+        self.assertEqual(detail["tracking"]["kind"], "small_parcel")
+        self.assertEqual(detail["tracking"]["status"], "partial")
+        self.assertEqual(detail["tracking"]["missing_box_count"], 1)
+        self.assertEqual(detail["tracking"]["packages"]["rows"], [
+            {"box_id": "BOX-1", "tracking_number": "TRACK-1"},
+            {"box_id": "BOX-2", "tracking_number": "TRACK-2"},
+        ])
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_spd_merges_sta_and_list_tracks_without_hiding_conflicts(self):
+        listing = {
+            **STA, "shipping_mode": "GROUND_SMALL_PARCEL",
+            "tracking_number_list": [
+                {"box_id": "A", "tracking_number": "TRACK-1"},
+                {"box_id": "B", "tracking_number": ""},
+            ],
+        }
+        for conflict, expected_status in ((False, "available"), (True, "partial")):
+            with self.subTest(conflict=conflict):
+                sta_tracking = [
+                    {"boxId": "A", "trackingNumber": "TRACK-1"},
+                    {"boxId": "B", "trackingNumber": "TRACK-2"},
+                ]
+                if conflict:
+                    sta_tracking.append({"boxId": "A", "trackingNumber": "TRACK-3"})
+                self.client.post_json.reset_mock()
+                self.client.post_json.side_effect = [
+                    {"data": {"list": [listing]}, "total": 1},
+                    {"data": {"shipmentList": [{
+                        "shipmentConfirmationId": "FBA2", "sid": 2, "itemList": [],
+                        "trackingNumberList": sta_tracking,
+                    }]}},
+                ]
+                result = query_fba_shipments(self.client, {
+                    **ARGS, "shipment_ids": ["FBA2"], "include": ["sta_detail"],
+                })
+                tracking = result["data"][0]["logistics"]["tracking"]
+                self.assertEqual(tracking["status"], expected_status)
+                self.assertEqual(tracking["missing_box_count"], 0)
+                self.assertEqual(tracking["conflicting_box_count"], int(conflict))
+                self.assertEqual(tracking["packages"]["rows"], [
+                    {"box_id": row["boxId"], "tracking_number": row["trackingNumber"]} for row in sta_tracking
+                ])
+                self.assertEqual([call.args[0] for call in self.client.post_json.call_args_list], [LIST, STA_DETAIL])
+
+    def test_spd_distinguishes_missing_sta_tracking_from_not_queried(self):
+        for sta_fields in ({}, {"trackingNumberList": None}, {"trackingNumberList": []}):
+            for listed in (False, True):
+                with self.subTest(sta_fields=sta_fields, listed=listed):
+                    listing = [{"box_id": "A", "tracking_number": "TRACK-1"}] if listed else []
+                    self.client.post_json.side_effect = [
+                        {"data": {"list": [{**STA, "shipping_mode": "GROUND_SMALL_PARCEL",
+                                            "tracking_number_list": listing}]}, "total": 1},
+                        {"data": {"shipmentList": [{
+                            "shipmentConfirmationId": "FBA2", "sid": 2, "itemList": [], **sta_fields,
+                        }]}},
+                    ]
+                    result = query_fba_shipments(self.client, {
+                        **ARGS, "shipment_ids": ["FBA2"], "include": ["sta_detail"],
+                    })
+                    tracking = result["data"][0]["logistics"]["tracking"]
+                    if sta_fields.get("trackingNumberList") == []:
+                        self.assertEqual(tracking["status"], "available" if listed else "no_data")
+                    else:
+                        self.assertEqual(tracking["status"], "partial" if listed else "unavailable")
+
+    def test_ltl_uses_existing_sta_lookup_and_keeps_signed_sku_difference(self):
+        row = {
+            **STA, "reference_id": "LIST-ARN", "alpha_name": "LTL method", "shipping_mode": "FREIGHT_LTL",
+            "bill_of_lading_number": "BOL-1", "freight_bill_number": "PRO-1",
+            "tracking_number_list": [{"box_id": "BOX-1", "trackingNumber": "unrelated parcel number"}],
+            "item_list": [
+                {"msku": "MSKU-1", "quantity_shipped": 2, "quantity_received": 3},
+                {"msku": "MSKU-2", "quantity_shipped": 5},
+            ],
+        }
+        sta = {
+            "shipmentConfirmationId": "FBA2", "sid": 2, "itemList": [],
+            "amazonReferenceId": "STA-ARN", "pickUpId": "PICKUP-1", "shippingMode": "FREIGHT_LTL",
+        }
+        self.client.post_json.side_effect = [
+            {"data": {"list": [row]}, "total": 1}, {"data": {"shipmentList": [sta]}},
+        ]
+        result = query_fba_shipments(self.client, {
+            **ARGS, "shipment_ids": ["FBA2"], "include": ["items", "sta_detail"],
+        })
+        shipment = result["data"][0]
+        self.assertEqual([r["quantity_difference"] for r in shipment["items"]["rows"]], [-1, None])
+        self.assertEqual(shipment["logistics"]["amazon_reference_id"], "STA-ARN")
+        self.assertEqual(shipment["logistics"]["tracking"], {
+            "kind": "freight", "status": "available", "bill_of_lading_number": "BOL-1",
+            "pro_number": "PRO-1", "pickup_id": "PICKUP-1", "pickup_status": "available",
+        })
+        self.assertEqual([call.args[0] for call in self.client.post_json.call_args_list], [LIST, STA_DETAIL])
+
+    def test_empty_and_unavailable_tracking_stay_distinct(self):
+        for source, tracking_status in (([], "no_data"), ({}, "unavailable"), (None, "unavailable"),
+                                        ([{"box_id": "A", "tracking_number": {}}], "unavailable")):
+            with self.subTest(source=source):
+                row = {**LEGACY, "shipping_mode": "GROUND_SMALL_PARCEL", "tracking_number_list": source}
+                self.client.post_json.return_value = {"data": {"list": [row]}, "total": 1}
+                result = query_fba_shipments(self.client, {**ARGS, "include": ["logistics"]})
+                tracking = result["data"][0]["logistics"]["tracking"]
+                self.assertEqual(tracking["status"], tracking_status)
+                self.assertEqual(tracking["packages"]["rows"] if tracking["packages"] else None,
+                                 [] if tracking_status == "no_data" else None)
+        self.client.post_json.side_effect = [
+            {"data": {"list": [{**STA, "shipping_mode": "GROUND_SMALL_PARCEL", "tracking_number_list": []}]}, "total": 1},
+            LingxingRequestError("private"),
+        ]
+        result = query_fba_shipments(self.client, {**ARGS, "shipment_ids": ["FBA2"], "include": ["sta_detail"]})
+        self.assertEqual(result["data"][0]["logistics"]["tracking"]["status"], "unavailable")
+        for sta_state, expected in (("not_queried", "not_queried"), ("success", "no_data"), ("failed", "unavailable")):
+            with self.subTest(sta_state=sta_state):
+                row = {**STA, "shipping_mode": "FREIGHT_LTL", "reference_id": "LIST-ARN"}
+                sta_result = (
+                    LingxingRequestError("private") if sta_state == "failed" else
+                    {"data": {"shipmentList": [{"shipmentConfirmationId": "FBA2", "sid": 2, "itemList": []}]}}
+                )
+                self.client.post_json.side_effect = [{"data": {"list": [row]}, "total": 1}, sta_result]
+                include = ["logistics"] if sta_state == "not_queried" else ["sta_detail"]
+                result = query_fba_shipments(self.client, {**ARGS, "shipment_ids": ["FBA2"], "include": include})
+                detail = result["data"][0]["logistics"]
+                self.assertEqual(detail["amazon_reference_id"], "LIST-ARN")
+                self.assertEqual(detail["tracking"]["status"], "no_data")
+                self.assertEqual(detail["tracking"]["pickup_status"], expected)
+                self.assertIsNone(detail["tracking"]["pickup_id"])
 
     def test_selects_box_api_and_joins_only_verified_receipts(self):
         self.client.post_json.side_effect = [
@@ -121,7 +278,7 @@ class FbaShipmentTests(unittest.TestCase):
         self.assertIsNone(malformed["items"])
         self.assertEqual(empty["items"]["rows"], [])
         self.assertEqual(empty["item_count"], 0)
-        self.assertEqual(nested["items"]["rows"], [{"quantity_shipped": 2}])
+        self.assertEqual(nested["items"]["rows"], [{"quantity_shipped": 2, "quantity_difference": None}])
         self.assertIsNone(nested["sta_detail"])
         self.assertNotIn("private", json.dumps(result))
 

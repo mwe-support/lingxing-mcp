@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-29 15:35:00",
+  "generated_at": "2026-11-29 16:07:23",
   "source": "LingxingMCPApplication built-in role defaults",
   "tool_count": 114,
   "roles": {
@@ -4543,7 +4543,7 @@
       "name": "lingxing_fba_shipments",
       "origin": "manual",
       "category": "manual",
-      "description": "按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。",
+      "description": "按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。可按货件单号、状态、修改日期过滤；按需展开商品签收差额、参考编号和物流、STA 详情、装箱和到货流水。",
       "required_args": [
         "sids",
         "start_date",
@@ -4679,12 +4679,13 @@
               "type": "string",
               "enum": [
                 "items",
+                "logistics",
                 "sta_detail",
                 "boxes",
                 "receipts"
               ]
             },
-            "description": "可展开的明细。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
+            "description": "items 含逐商品行签收差额，不合并同 SKU；logistics 含参考编号、地址摘要和追踪单据，不增加上游请求。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。"
           },
           "offset": {
             "type": "integer",

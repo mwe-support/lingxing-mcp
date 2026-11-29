@@ -2,6 +2,15 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## FBA Shipment Detail Enrichment
+
+- Expanded the existing `lingxing_fba_shipments` tool with shipment reference, carrier method, address summaries, transport-specific tracking documents, and item-level declared-minus-received quantities.
+- No tools added or removed; built-in roles, production role configuration, default response, and default upstream call count are unchanged. Optional `logistics` uses the existing list response; `sta_detail` reuses its existing request for optional reference and pickup fields.
+- See the [FBA shipment guide](FBA/fba-shipments.md) for tracking status and address filtering rules.
+- An isolated six-shipment read-only check verified reference IDs, carrier method names, filtered addresses, per-item differences, and empty freight documents. Summary and list-only enrichment each issued one upstream POST; the existing full-detail request used the same endpoint sequence as before.
+- Review follow-up: merge already-fetched SPD tracking sources; distinguish missing, empty, incomplete and conflicting data. Clarify that quantity differences are per upstream item row and do not aggregate matching SKUs.
+- Validation: 99 regression tests, role-policy checks, and tool snapshot verification passed.
+
 ## 2026-11-29: FBA Shipment Query
 
 - Added `lingxing_fba_shipments`: read-only shipment list with optional item, STA detail, box, and receipt views. See [FBA shipment query](FBA/fba-shipments.md) for the API mapping and scope checks.
