@@ -47,6 +47,7 @@ EXPECTED_OPERATIONS = BASE_TOOLS | {
     "lingxing_product_performance",
     "lingxing_profit_report_order_list",
     "lingxing_multi_channel_orders",
+    "lingxing_fba_shipments",
     "lingxing_shipment_settlement_report",
     "lingxing_sales_outbound_orders",
     "lingxing_refund_orders",

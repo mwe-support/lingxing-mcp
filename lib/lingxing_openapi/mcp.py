@@ -25,6 +25,9 @@ from .client import rate_limit_policy_for_endpoint, rate_limit_runtime_settings
 from .endpoint_specs import ALL_ENDPOINT_SPECS
 from .errors import LingxingClientError, LingxingConfigError
 from .multi_channel_orders import MultiChannelOrderQuery
+from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
+from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
+from .fba_shipments import STATUSES as FBA_SHIPMENT_STATUSES
 from .services import LingxingOpenAPIService
 
 
@@ -100,6 +103,7 @@ OPERATIONS_TOOL_NAMES = BASE_ROLE_TOOL_NAMES | {
     "lingxing_product_performance",
     "lingxing_profit_report_order_list",
     "lingxing_multi_channel_orders",
+    "lingxing_fba_shipments",
     "lingxing_shipment_settlement_report",
     "lingxing_sales_outbound_orders",
     "lingxing_refund_orders",
@@ -107,6 +111,7 @@ OPERATIONS_TOOL_NAMES = BASE_ROLE_TOOL_NAMES | {
     "lingxing_voice_of_buyer",
 } | OPERATIONS_AD_TOOL_NAMES | REPORT_ACCESS_TOOL_NAMES
 RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES = {
+    "lingxing_fba_shipments",
     "lingxing_report_export_query",
     "lingxing_report_export_download",
     "lingxing_report_export_refresh_url",
@@ -677,6 +682,35 @@ class LingxingMCPApplication:
                     order_id=str(args.get("order_id") or "").strip() or None,
                     order_ids=_listify_strings(args.get("order_ids")),
                 ),
+            ),
+            "lingxing_fba_shipments": ToolDefinition(
+                name="lingxing_fba_shipments",
+                description=(
+                    "按店铺和货件创建日期查询亚马逊 FBA 货件，默认返回状态与发货/签收摘要。"
+                    "可按货件单号、状态、修改日期过滤；按需展开商品、STA 详情、装箱和到货流水。"
+                ),
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "sids": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1}},
+                        "start_date": {"type": "string", "format": "date", "description": "创建日期起点，包含当天。"},
+                        "end_date": {"type": "string", "format": "date", "description": "创建日期终点，不包含当天。"},
+                        "shipment_ids": {"type": "array", "maxItems": 50, "items": {"type": "string"}},
+                        "shipment_statuses": {"type": "array", "items": {"type": "string", "enum": list(FBA_SHIPMENT_STATUSES)}},
+                        "updated_start_date": {"type": "string", "format": "date", "description": "修改日期起点，和终点成对使用。"},
+                        "updated_end_date": {"type": "string", "format": "date", "description": "修改日期终点，不包含当天。"},
+                        "include": {
+                            "type": "array", "items": {"type": "string", "enum": list(FBA_SHIPMENT_SECTIONS)},
+                            "description": "可展开的明细。STA 详情、装箱或到货流水要求指定 1 至 10 个货件单号。",
+                        },
+                        "offset": {"type": "integer", "minimum": 0, "default": 0},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                    },
+                    "required": ["sids", "start_date", "end_date"],
+                    "additionalProperties": False,
+                },
+                handler=lambda args: self.service.fba_shipments(args),
+                rate_limit_endpoints=FBA_SHIPMENT_ENDPOINTS,
             ),
             "lingxing_multi_channel_orders": ToolDefinition(
                 name="lingxing_multi_channel_orders",
