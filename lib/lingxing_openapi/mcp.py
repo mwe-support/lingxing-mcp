@@ -1382,8 +1382,16 @@ class LingxingMCPApplication:
                     raise LingxingConfigError("广告 Profile 授权已失效", code="erp_scope_changed")
 
             scoped_arguments["_check_ad_profile"] = check_ad_profile
-        with openapi_request_guard(recheck) if recheck is not None else nullcontext():
-            result = tool.handler(scoped_arguments)
+        try:
+            with openapi_request_guard(recheck) if recheck is not None else nullcontext():
+                result = tool.handler(scoped_arguments)
+        except Exception:
+            if recheck is not None:
+                try:
+                    recheck()
+                except LingxingConfigError as denied:
+                    raise denied from None
+            raise
         if recheck is not None:
             auth_match = recheck()
         if (

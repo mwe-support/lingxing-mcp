@@ -2,6 +2,11 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-09: Recheck ERP Scope on Upstream Errors
+
+- Added/removed tools and role allowlist changes: none. The gateway rechecks ERP scope on both successful and failed scoped calls. A revoked or expired scope replaces the original upstream error with the authorization error before serialization. An unchanged scope preserves the original error behavior.
+- Validation: 124 offline tests and role-policy checks passed. Fake HTTP regression cases cover store revocation, Profile-only revocation, expiration, and a download error after revocation. They check the entire MCP response for sensitive fixture details. No production configuration or deployment was changed.
+
 ## 2026-12-09: ERP Scope Review Follow-up
 
 - Added/removed tools: none. Role allowlists remain operations 77, finance 22, and minimal 14. Optional `profile_id` was added to the existing ASIN weekly rollup, and scoped calls use only the verified Profile. Refreshed the tool snapshots. No production environment, token, or service changes.

@@ -10,17 +10,18 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from lib.lingxing_openapi.auth import AuthMatch  # noqa: E402
+from lib.lingxing_openapi.auth import AuthMatch, AuthTokenRecord, BearerAuthConfig  # noqa: E402
 from lib.lingxing_openapi.audit import MCPAuditLogger  # noqa: E402
 from lib.lingxing_openapi.client import LingxingOpenAPIClient, rate_limit_rule_for_endpoint  # noqa: E402
 from lib.lingxing_openapi.erp_scope import ACCOUNT_LIST, SELLER_LIST, ERPScopeRefresh  # noqa: E402
 from lib.lingxing_openapi.errors import LingxingConfigError, LingxingTransportError  # noqa: E402
-from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server  # noqa: E402
+from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server, process_http_request  # noqa: E402
 
 
 class ERPScopeFixture:
@@ -67,6 +68,91 @@ class ERPScopeFixture:
 
 
 class ERPScopeTests(unittest.TestCase):
+    @staticmethod
+    def http_auth(role: str) -> BearerAuthConfig:
+        return BearerAuthConfig(None, None, (AuthTokenRecord(
+            "operator-fixture", "fixture-token", "", "active", "", "", role=role, lingxing_uid=11,
+        ),))
+
+    def http_tool_call(self, app, auth, name, arguments):
+        status, payload = process_http_request(
+            app, auth=auth, method="POST", path="/mcp",
+            headers={"Authorization": "Bearer fixture-token", "Content-Type": "application/json"},
+            body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                             "params": {"name": name, "arguments": arguments}}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["result"]["isError"])
+        return payload
+
+    def test_business_errors_are_rechecked_before_serializing_http_response(self) -> None:
+        detail = "opaque-upstream-fixture-detail"
+        for change in ("store", "profile", "expired", "unchanged"):
+            with self.subTest(change=change):
+                fixture = ERPScopeFixture()
+                clock = [0.]
+                sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
+                self.assertTrue(sync.refresh())
+                self.assertTrue(sync.refresh_profiles())
+                app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+                client = LingxingOpenAPIClient(app_id="fixture", app_secret="fixture")
+                tool = "lingxing_ads_sp_campaigns" if change == "profile" else "lingxing_order_lists"
+                args = {"sid": 101, "profile_id": 901} if change == "profile" else {"sid": 101}
+                app.tools[tool].handler = lambda arguments: client.post_json("/fixture/business", arguments)
+
+                def upstream_error(*args, **kwargs):
+                    if change == "store":
+                        fixture.accounts[0]["seller"] = "Second Shop"
+                        self.assertTrue(sync.refresh())
+                    elif change == "profile":
+                        fixture.ads = fixture.ads[1:]
+                        self.assertTrue(sync.refresh_profiles())
+                        self.assertEqual(sync.resolve(AuthMatch("multi", "operator-fixture", "", "operations", 11)).allowed_sids,
+                                         (101, 102))
+                    elif change == "expired":
+                        clock[0] = 900.
+                    return {"code": 9876, "msg": "fixture failure", "data": {"detail": detail}}
+
+                with patch.object(client, "_apply_rate_limit"), patch.object(
+                    client, "_build_public_query", return_value={"access_token": "fixture"},
+                ), patch.object(client, "_request", side_effect=upstream_error):
+                    payload = self.http_tool_call(app, self.http_auth("operations"), tool, args)
+                result = payload["result"]
+                if change == "unchanged":
+                    self.assertEqual(result["structuredContent"]["error"]["code"], 9876)
+                    self.assertIn(detail, json.dumps(payload))
+                else:
+                    expected = "erp_scope_unavailable" if change == "expired" else "erp_scope_changed"
+                    self.assertEqual(result["structuredContent"]["error"]["code"], expected)
+                    self.assertNotIn(detail, json.dumps(payload))
+                    self.assertNotIn("/fixture/business", json.dumps(payload))
+
+    def test_revoked_download_error_does_not_serialize_the_signed_url(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11})
+        self.assertTrue(sync.refresh())
+        app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        auth = self.http_auth("finance")
+        member = auth.authenticate_header("Bearer fixture-token")
+        self.assertIsNotNone(member)
+        handle = app.report_access.wrap_result({"data": {"task_id": "fixture-task"}}, member, 101)["data"]["task_id"]
+        client = LingxingOpenAPIClient(app_id="fixture", app_secret="fixture")
+        signed_url = "https://example.invalid/fixture-report?fixture_signature=opaque-fixture-signature"
+        app.tools["lingxing_report_export_download"].handler = lambda _: client.download_file(signed_url)
+
+        def download_error(request, *, timeout):
+            self.assertEqual(request.full_url, signed_url)
+            fixture.accounts[0]["seller"] = "Second Shop"
+            self.assertTrue(sync.refresh())
+            raise HTTPError(signed_url, 403, "fixture failure", {}, io.BytesIO(b""))
+
+        with patch("lib.lingxing_openapi.client.urllib.request.urlopen", side_effect=download_error) as send:
+            payload = self.http_tool_call(app, auth, "lingxing_report_export_download", {"sid": 101, "task_id": handle})
+        send.assert_called_once()
+        self.assertEqual(payload["result"]["structuredContent"]["error"]["code"], "erp_scope_changed")
+        self.assertNotIn("fixture-report", json.dumps(payload))
+        self.assertNotIn("opaque-fixture-signature", json.dumps(payload))
+
     def test_background_refresh_rejects_revoked_store_for_both_roles_without_reconnect(self) -> None:
         fixture = ERPScopeFixture()
         app = LingxingMCPApplication(service=fixture)
