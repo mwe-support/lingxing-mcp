@@ -335,8 +335,7 @@ HTTP member tokens support role-based tool visibility. The role allowlist is the
 Current built-in roles:
 
 - `minimal`: least-privilege baseline with the prior default business tools plus health check, smoke check, and rate-limit policy discovery.
-- `operations`: operational tools for store, order, ASIN snapshot, inventory, local cost, product performance, buyer voice, daily advertising reports, advertising base data, Amazon source transaction, report export, and gated SP advertising management.
-- `restricted_operations`: operations surface constrained to the Lingxing ERP account's exact store SIDs and advertising Profile IDs. Order detail and local product cost remain available as shared enterprise information. Return analysis maps its `storeId` filter to the authorized SID set. Report-task query/download tools remain excluded until their store fields and direct URL path are enforced for restricted callers.
+- `operations`: operational tools, including FBA shipment and report export, constrained to the member's confirmed ERP store SIDs and advertising Profile IDs. Legacy `restricted_operations` tokens use this same role and no longer have a separate allowlist.
 - `finance`: finance-facing sales, profit, settlement, cost, FBA stock, order-detail, warehouse-status, transaction-trace, and Amazon report-export tools recommended by finance users.
 
 Every role always includes `lingxing_health_check`, `lingxing_smoke_check`, and `lingxing_rate_limit_policy`, even when `LINGXING_MCP_ROLE_TOOLS` overrides a role.
@@ -363,7 +362,7 @@ Validate role visibility offline:
 python3 mcp-servers/lingxing-openapi/deploy/validate_role_permissions.py
 ```
 
-Restricted member records additionally require `lingxing_uid`, `allowed_sids`, and `allowed_profile_ids`. Missing or empty store scope fails closed. Requested `sid`/`sids` and `profile_id` values must be authorized; omitted plural store filters are replaced with the authorized SID list, and seller/advertising account lists are filtered before return. These arrays are a point-in-time permission snapshot and must be refreshed after Lingxing ERP account permissions change. The tokens file is loaded at service start, so restart the gateway after changing scope fields.
+For both `operations` and `finance`, provision a confirmed `lingxing_uid`. The HTTP gateway loads member bindings at startup, polls ERP account/store scope every five minutes and the advertising directory every ten minutes by default. MCP requests use the local snapshots, with separate freshness checks and a 15-minute maximum age. A revoked SID also removes its Profiles on the store-scope poll. See [scoped reports and rollout](docs/admin-setup.md#erp-scoped-members) for rate limits and authorization limits.
 
 ### OpenAPI rate limiting
 

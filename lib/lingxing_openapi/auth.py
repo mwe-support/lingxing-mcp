@@ -72,6 +72,7 @@ class AuthMatch:
     lingxing_uid: int | None = None
     allowed_sids: tuple[int, ...] = ()
     allowed_profile_ids: tuple[int, ...] = ()
+    profile_store_pairs: tuple[tuple[int, int], ...] | None = None
 
 
 @dataclass(frozen=True)

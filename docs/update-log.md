@@ -2,6 +2,45 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-09: Use Safe Error Codes in FBA Shipment Warnings
+
+- Added/removed tools and role allowlist changes: none. FBA detail warnings reuse the public ERP error code policy: bounded numeric codes and allowlisted local symbolic codes only. Unrecognized codes are omitted without changing the warning status, shipment summary or verified details.
+- Validation: 132 local tests and role-policy checks passed. Sanitized scoped HTTP regression covers supported and unsupported error codes in partially successful shipment results. No production settings or deployment changed.
+
+## 2026-12-09: Restrict Errors From Shared ERP Catalogs
+
+- Added/removed tools and role allowlist changes: none. Scoped members no longer receive unvalidated upstream error bodies, messages or endpoint URLs, even when authorization is unchanged. Safe codes and numeric retry delays remain available, without changing internal retry handling or the audit ID.
+- Reproject the smoke account count against the final scope snapshot. Revoking an unselected Profile removes its contribution without rejecting the selected Profile's diagnostics.
+- Validation: 131 local tests and role-policy checks passed. Sanitized fixtures exercise real product, seller and ad catalog handlers for structured and HTTP errors, and a same-store count update between service return and gateway response. No production settings or deployment were changed.
+
+## 2026-12-09: Verify Scoped Ads, Cached Products, and Derived Orders
+
+- Added/removed tools and role allowlist changes: none. Added optional `profile_id` to the existing ASIN daily advertising rollup and refreshed the tool snapshots. No production configuration or deployment changes.
+- Scoped smoke checks bind the Profile actually used to the final gateway authorization check, withholding results or errors when it is revoked or expires. The shared product catalog is projected by verified parent, ASIN, price and parent-ASIN SIDs on every call without exposing enterprise counts.
+- Multi-channel orders validate the list scope before requesting detail and validate returned detail identity, including nested return order IDs and transaction row SIDs. Incomplete ownership evidence withholds the relevant detail and any unverified transaction aggregate.
+- Validation: 130 offline tests and role-policy checks passed. Sanitized fixtures cover ad errors and final response authorization, cold/warm cache and alternating members, multi-channel detail and revocation, and explicit or expired Profile selection.
+
+## 2026-12-09: Recheck ERP Scope on Upstream Errors
+
+- Added/removed tools and role allowlist changes: none. The gateway rechecks ERP scope on both successful and failed scoped calls. A revoked or expired scope replaces the original upstream error with the authorization error before serialization. An unchanged scope preserves the original error behavior.
+- Validation: 124 offline tests and role-policy checks passed. Fake HTTP regression cases cover store revocation, Profile-only revocation, expiration, and a download error after revocation. They check the entire MCP response for sensitive fixture details. No production configuration or deployment was changed.
+
+## 2026-12-09: ERP Scope Review Follow-up
+
+- Added/removed tools: none. Role allowlists remain operations 77, finance 22, and minimal 14. Optional `profile_id` was added to the existing ASIN weekly rollup, and scoped calls use only the verified Profile. Refreshed the tool snapshots. No production environment, token, or service changes.
+- Scoped requests recheck their actual SIDs and Profiles after waiting for the shared limiter, before an outbound request and again before returning data. Finance FBA inventory rejects an entire returned row if the row or any child does not have the requested SID.
+- Account/store polls do not wait for ad pagination or for the ad task to refresh a token. The authorization-only ad catalog uses a valid cached token, validates complete unique identities and has a 20-page cap and a 60-second request budget checked at publication. Deleted or unknown Profile states grant no access. Failed polls back off from completion; an HTTP 429 `Retry-After` cools the affected endpoint at entry and before send. Snapshot expiration is independent and is not extended by failure.
+- Validation: 122 offline tests and role-policy validation, including no transport invocation for scope revoked or expired during the limiter wait, store revocation during a blocked ad lookup, catalog completeness and bounds, deleted Profiles, nested FBA stock SID attribution, and 429 cooldown/backoff.
+
+## 2026-12-09: ERP-Scoped Operations and Finance
+
+- Added or removed globally registered tools: none (114 registered). Tool membership stays at operations 77, finance 22, and minimal 14. There is no separate `restricted_operations` allowlist; legacy token role names resolve to `operations`, and legacy override keys are ignored.
+- FBA shipments stay in operations, and report-task creation, query, download, and URL refresh stay in both operations and finance. FBA requests are checked against the member's SID scope and verify shipment ownership before detail calls. Report follow-ups require gateway-signed member/store-bound identifiers; direct URLs and caller-supplied seller, region, or marketplace overrides are rejected.
+- Both roles deny tool calls without an ERP UID or nonempty SID scope. Implicit advertising Profiles must be authorized, and smoke checks do not silently switch stores. Order detail and local product cost retain their shared behavior after member checks.
+- One HTTP gateway worker refreshes account/store scope every five minutes and the seller advertising catalog every ten minutes. Requests intersect cached SID/Profile pairs with current store grants and resolve implicit Profiles without a catalog lookup. Store revocation also revokes its Profiles on the same store poll. Each snapshot expires independently after 15 minutes; neither falls back to token-file scopes. Refresh calls share the existing one-request-per-second endpoint queues by default.
+- Rollout prerequisite: verify and provision the ERP UID binding for every active operations and finance member, preserving disabled members. Production `LINGXING_MCP_ROLE_TOOLS`, token records and service were not changed.
+- Validation: 111 local regression tests and role-policy checks. The earlier 3,129 SID replay validated store checks. A one-hour A/B replay ran the previous and optimized code against the same ERP snapshot and workload (four operations and three finance members). At the first store poll all seven lost the selected SID and related Profile without needing the next ad poll; retained scopes still worked. Background metadata reads fell from 36 to 30, and 48 ad reads with an implicit Profile went from 48 extra directory lookups to zero. No upstream calls, ERP writes, production changes, or tool-list changes were made in the optimized replay.
+
 ## FBA Shipment Detail Enrichment
 
 - Expanded the existing `lingxing_fba_shipments` tool with shipment reference, carrier method, address summaries, transport-specific tracking documents, and item-level declared-minus-received quantities.

@@ -2,11 +2,11 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from lib.lingxing_openapi.auth import AuthMatch
+from lib.lingxing_openapi.auth import AuthMatch, AuthTokenRecord, BearerAuthConfig
 from lib.lingxing_openapi.client import LingxingOpenAPIClient, PagedRows, TokenBundle
 from lib.lingxing_openapi.errors import LingxingConfigError, LingxingRequestError
 from lib.lingxing_openapi.fba_shipments import BOXES, LIST, RECEIPTS, STA_BOXES, STA_DETAIL, query_fba_shipments
-from lib.lingxing_openapi.mcp import LingxingMCPApplication
+from lib.lingxing_openapi.mcp import LingxingMCPApplication, process_http_request
 from lib.lingxing_openapi.services import LingxingOpenAPIService
 
 
@@ -282,6 +282,49 @@ class FbaShipmentTests(unittest.TestCase):
         self.assertIsNone(nested["sta_detail"])
         self.assertNotIn("private", json.dumps(result))
 
+    def test_scoped_partial_shipment_response_uses_safe_diagnostic_codes(self):
+        app = LingxingMCPApplication(service=LingxingOpenAPIService(client=self.client))
+        auth = BearerAuthConfig(None, None, (AuthTokenRecord(
+            "fixture-operator", "fixture-token", "", "active", "", "", role="operations",
+            lingxing_uid=11, allowed_sids=(1,),
+        ),))
+        for code, expected in (
+            (102, 102), ("429", "429"), ("local_rate_limit_timeout", "local_rate_limit_timeout"),
+            ("opaque_unknown_code_fixture", None), (987654321, None),
+        ):
+            with self.subTest(code=code):
+                self.client.post_json.side_effect = [
+                    {"data": {"list": [LEGACY]}, "total": 1},
+                    LingxingRequestError(
+                        "opaque-message-fixture", code=code,
+                        endpoint="https://example.invalid/report?signature=opaque-url-fixture",
+                        details={"payload": "opaque-detail-fixture"},
+                    ),
+                ]
+                status, response = process_http_request(
+                    app, auth=auth, method="POST", path="/mcp", headers={"Authorization": "Bearer fixture-token"},
+                    body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "lingxing_fba_shipments",
+                        "arguments": {**ARGS, "sids": [1], "shipment_ids": ["FBA1"], "include": ["items", "boxes"]},
+                    }}).encode(),
+                )
+                self.assertEqual(status, 200)
+                self.assertFalse(response["result"]["isError"])
+                result = response["result"]["structuredContent"]
+                shipment = result["data"][0]
+                self.assertEqual(shipment["quantity_received"], 8)
+                self.assertEqual(shipment["items"]["rows"][0]["msku"], "MSKU-1")
+                self.assertIsNone(shipment["boxes"])
+                warning = result["warnings"][0]
+                self.assertEqual(warning["status"], "unavailable")
+                if expected is None:
+                    self.assertNotIn("code", warning)
+                    self.assertNotIn(str(code), json.dumps(response))
+                else:
+                    self.assertEqual(warning["code"], expected)
+                for marker in ("opaque-message-fixture", "opaque-url-fixture", "opaque-detail-fixture"):
+                    self.assertNotIn(marker, json.dumps(response))
+
     def test_invalid_sta_box_items_and_pallets_are_not_treated_as_empty(self):
         for items, pallets in (({}, []), ([], {}), (None, []), ([], [])):
             with self.subTest(items=items, pallets=pallets):
@@ -355,11 +398,14 @@ class FbaShipmentTests(unittest.TestCase):
                 query_fba_shipments(self.client, {**ARGS, **invalid})
         self.client.post_json.assert_not_called()
 
-    def test_restricted_role_cannot_override_access(self):
-        with patch.dict("os.environ", {"LINGXING_MCP_ROLE_TOOLS": '{"restricted_operations":["lingxing_fba_shipments"]}'}):
+    def test_operations_scope_applies_to_fba_shipments(self):
+        with patch.dict("os.environ", {"LINGXING_MCP_ROLE_TOOLS": '{"operations":["lingxing_fba_shipments"]}'}):
             app = LingxingMCPApplication(service=LingxingOpenAPIService(client=self.client))
-        restricted = AuthMatch("multi", "test", "restricted", "restricted_operations", lingxing_uid=1, allowed_sids=(1,))
-        self.assertNotIn("lingxing_fba_shipments", {tool["name"] for tool in app.list_tools(restricted)})
+        operator = AuthMatch("multi", "test", "operator", "operations", lingxing_uid=1, allowed_sids=(1,))
+        self.assertIn("lingxing_fba_shipments", {tool["name"] for tool in app.list_tools(operator)})
         with self.assertRaises(LingxingConfigError):
-            app.call_tool("lingxing_fba_shipments", ARGS, restricted)
+            app.call_tool("lingxing_fba_shipments", ARGS, operator)
         self.client.post_json.assert_not_called()
+        self.client.post_json.return_value = {"data": {"list": [LEGACY]}, "total": 1}
+        result = app.call_tool("lingxing_fba_shipments", {**ARGS, "sids": [1]}, operator)
+        self.assertEqual(result["data"][0]["sid"], 1)

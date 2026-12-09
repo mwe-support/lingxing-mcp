@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+import math
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterator
 
 
 def hint_for_business_error(code: Any, message: str, endpoint: str | None = None) -> str | None:
@@ -81,4 +84,57 @@ class LingxingSignError(LingxingClientError):
 
 class LingxingRequestError(LingxingClientError):
     """Business-level request error returned by LingXing."""
+
+
+_SCOPED_ERROR_VIEW: ContextVar[bool] = ContextVar("lingxing_scoped_error_view", default=False)
+_SAFE_ERROR_MESSAGES = {
+    "erp_uid_unbound": "当前账号未绑定领星 ERP UID。",
+    "erp_account_unavailable": "ERP 账号不可用或无法确认。",
+    "erp_scope_unavailable": "ERP 权限尚未刷新或已过期，暂不能访问。",
+    "erp_scope_changed": "ERP 权限在调用期间收窄，已停止请求或返回。",
+    "local_rate_limit_timeout": "领星请求正在限流，请稍后重试。",
+    "request_budget_exceeded": "领星请求超时，请稍后重试。",
+    "ad_scope_token_pending": "领星广告授权暂不可用，请稍后重试。",
+}
+
+
+@contextmanager
+def scoped_erp_error_view() -> Iterator[None]:
+    token = _SCOPED_ERROR_VIEW.set(True)
+    try:
+        yield
+    finally:
+        _SCOPED_ERROR_VIEW.reset(token)
+
+
+def safe_erp_error_code(code: Any) -> int | str | None:
+    if type(code) is int and 0 < code < 100_000_000:
+        return code
+    if isinstance(code, str) and (
+        code in _SAFE_ERROR_MESSAGES or (0 < len(code) <= 8 and code.isascii() and code.isdecimal())
+    ):
+        return code
+    return None
+
+
+def public_erp_error(exc: Exception, *, scoped: bool | None = None) -> dict[str, Any]:
+    if not (scoped if scoped is not None else _SCOPED_ERROR_VIEW.get()):
+        return exc.to_dict() if isinstance(exc, LingxingClientError) else {"message": str(exc)}
+
+    code = safe_erp_error_code(exc.code) if isinstance(exc, LingxingClientError) else None
+    error: dict[str, Any] = {"code": "upstream_error", "message": "领星接口请求失败，请稍后重试或凭请求审计 ID 联系管理员。"}
+    if isinstance(exc, LingxingConfigError):
+        error = {"code": "scoped_request_invalid", "message": "请求未通过校验，请检查工具参数和账号授权。"}
+    if isinstance(code, str) and code in _SAFE_ERROR_MESSAGES:
+        error = {"code": code, "message": _SAFE_ERROR_MESSAGES[code]}
+    elif code is not None:
+        error["code"] = code
+
+    retry_after = exc.details.get("retry_after_seconds") if isinstance(exc, LingxingClientError) else None
+    if (
+        (type(retry_after) is int and 0 <= retry_after <= 2**53)
+        or (type(retry_after) is float and math.isfinite(retry_after) and retry_after >= 0)
+    ):
+        error["details"] = {"retry_after_seconds": retry_after}
+    return error
 

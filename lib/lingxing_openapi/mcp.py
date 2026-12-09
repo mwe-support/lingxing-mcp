@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
@@ -21,13 +22,15 @@ from .ad_management import (
 )
 from .audit import MCPAuditLogger, build_audit_event, report_audit_write_failure, should_emit_audit_event
 from .auth import AuthMatch, BearerAuthConfig, load_bearer_auth_config
-from .client import rate_limit_policy_for_endpoint, rate_limit_runtime_settings
-from .endpoint_specs import ALL_ENDPOINT_SPECS
-from .errors import LingxingClientError, LingxingConfigError
+from .client import openapi_request_guard, rate_limit_policy_for_endpoint, rate_limit_runtime_settings
+from .endpoint_specs import ALL_ENDPOINT_SPECS, ENDPOINT_SPECS_BY_NAME
+from .erp_scope import ERPScopeRefresh
+from .errors import LingxingClientError, LingxingConfigError, public_erp_error, scoped_erp_error_view
 from .multi_channel_orders import MultiChannelOrderQuery
 from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
 from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
 from .fba_shipments import STATUSES as FBA_SHIPMENT_STATUSES
+from .report_access import ReportAccess
 from .services import LingxingOpenAPIService
 
 
@@ -90,6 +93,17 @@ REPORT_ACCESS_TOOL_NAMES = {
     "lingxing_report_export_download",
     "lingxing_report_export_refresh_url",
 }
+ERP_SCOPED_ROLES = {"operations", "finance"}
+REPORT_EXPORT_TOOLS = REPORT_ACCESS_TOOL_NAMES - {"lingxing_source_transaction"}
+STORE_SCOPE_EXCEPTIONS = {
+    "lingxing_health_check",
+    "lingxing_rate_limit_policy",
+    "lingxing_marketplaces",
+    "lingxing_order_details",
+    "lingxing_local_product_costs",
+    "lingxing_seller_lists",
+    "lingxing_ad_accounts",
+}
 OPERATIONS_TOOL_NAMES = BASE_ROLE_TOOL_NAMES | {
     "lingxing_seller_lists",
     "lingxing_marketplaces",
@@ -110,13 +124,6 @@ OPERATIONS_TOOL_NAMES = BASE_ROLE_TOOL_NAMES | {
     "lingxing_return_analysis",
     "lingxing_voice_of_buyer",
 } | OPERATIONS_AD_TOOL_NAMES | REPORT_ACCESS_TOOL_NAMES
-RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES = {
-    "lingxing_fba_shipments",
-    "lingxing_report_export_query",
-    "lingxing_report_export_download",
-    "lingxing_report_export_refresh_url",
-}
-RESTRICTED_OPERATIONS_TOOL_NAMES = OPERATIONS_TOOL_NAMES - RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES
 DEFAULT_ROLE_TOOL_NAMES: dict[str, set[str]] = {
     "minimal": BASE_ROLE_TOOL_NAMES
     | {
@@ -133,7 +140,6 @@ DEFAULT_ROLE_TOOL_NAMES: dict[str, set[str]] = {
         "lingxing_finance_report_asin",
     },
     "operations": OPERATIONS_TOOL_NAMES,
-    "restricted_operations": RESTRICTED_OPERATIONS_TOOL_NAMES,
     "finance": BASE_ROLE_TOOL_NAMES
     | {
         "lingxing_store_sales",
@@ -153,6 +159,7 @@ DEFAULT_ROLE_TOOL_NAMES: dict[str, set[str]] = {
     }
     | REPORT_ACCESS_TOOL_NAMES,
 }
+LEGACY_OPERATIONS_ROLES = {"restricted_operations", "restricted_ops", "limited_operations", "limited_ops"}
 ROLE_ALIASES = {
     "legacy": "minimal",
     "base": "minimal",
@@ -161,9 +168,7 @@ ROLE_ALIASES = {
     "minimum": "minimal",
     "operation": "operations",
     "ops": "operations",
-    "restricted_ops": "restricted_operations",
-    "limited_operations": "restricted_operations",
-    "limited_ops": "restricted_operations",
+    **dict.fromkeys(LEGACY_OPERATIONS_ROLES, "operations"),
     "financial": "finance",
 }
 CORS_ALLOW_HEADERS = ", ".join(
@@ -308,6 +313,9 @@ def _role_tool_names_from_env() -> dict[str, set[str]]:
         if not isinstance(payload, dict):
             raise LingxingConfigError(f"{ROLE_TOOL_MAP_ENV} must be a JSON object")
         for role, tool_names in payload.items():
+            # Legacy token roles still work, but their old override must not replace the unified role.
+            if role.strip().lower().replace("-", "_") in LEGACY_OPERATIONS_ROLES:
+                continue
             normalized_role = _normalize_role(str(role))
             if not normalized_role:
                 continue
@@ -523,8 +531,12 @@ class ToolDefinition:
 class LingxingMCPApplication:
     """Tool registry and JSON-RPC dispatcher."""
 
-    def __init__(self, service: LingxingOpenAPIService | None = None) -> None:
+    def __init__(
+        self, service: LingxingOpenAPIService | None = None, *, erp_scope: ERPScopeRefresh | None = None,
+    ) -> None:
         self.service = service or LingxingOpenAPIService()
+        self.report_access = ReportAccess()
+        self.erp_scope = erp_scope
         self.tools = self._build_tools()
         self.role_tool_names = _role_tool_names_from_env()
 
@@ -1125,6 +1137,10 @@ class LingxingMCPApplication:
                 handler=lambda args: self.service.smoke_check(
                     sid=_optional_int(args, "sid"),
                     site_date=str(args.get("date") or "").strip() or None,
+                    allowed_profile_ids=args.get("_allowed_profile_ids"),
+                    check_ad_profile=args.get("_check_ad_profile"),
+                    bind_ad_profile=args.get("_bind_ad_profile"),
+                    capture_ad_profiles=args.get("_capture_ad_profiles"),
                 ),
             ),
             "lingxing_ad_accounts": ToolDefinition(
@@ -1151,7 +1167,7 @@ class LingxingMCPApplication:
             ),
             "lingxing_report_export_create": ToolDefinition(
                 name="lingxing_report_export_create",
-                description="创建亚马逊报告导出任务。",
+                description="创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -1178,7 +1194,7 @@ class LingxingMCPApplication:
             ),
             "lingxing_report_export_query": ToolDefinition(
                 name="lingxing_report_export_query",
-                description="查询亚马逊报告导出任务结果。",
+                description="查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -1199,7 +1215,7 @@ class LingxingMCPApplication:
             ),
             "lingxing_report_export_refresh_url": ToolDefinition(
                 name="lingxing_report_export_refresh_url",
-                description="续期亚马逊报告下载链接。",
+                description="续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -1220,7 +1236,7 @@ class LingxingMCPApplication:
             ),
             "lingxing_report_export_download": ToolDefinition(
                 name="lingxing_report_export_download",
-                description="下载并解析亚马逊报告导出文件。",
+                description="下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。",
                 input_schema={
                     "type": "object",
                     "properties": {
@@ -1244,11 +1260,12 @@ class LingxingMCPApplication:
             ),
             "lingxing_asin_ads_daily_rollup": ToolDefinition(
                 name="lingxing_asin_ads_daily_rollup",
-                description="按 ASIN 汇总每日广告指标，采用 balanced 归因。",
+                description="按 ASIN 汇总每日广告指标，采用 balanced 归因。店铺有多个可用 Profile 时，请指定 profile_id。",
                 input_schema={
                     "type": "object",
                     "properties": {
                         "sid": {"type": "integer"},
+                        "profile_id": {"type": "integer", "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"},
                         "asin": {"type": "string"},
                         "start_date": {"type": "string"},
                         "end_date": {"type": "string"},
@@ -1263,6 +1280,7 @@ class LingxingMCPApplication:
                     _required_text(args, "start_date"),
                     _required_text(args, "end_date"),
                     attribution_policy=str(args.get("attribution_policy") or "balanced").strip() or "balanced",
+                    profile_id=_optional_int(args, "profile_id"),
                 ),
             ),
             "lingxing_asin_weekly_rollup": ToolDefinition(
@@ -1272,6 +1290,7 @@ class LingxingMCPApplication:
                     "type": "object",
                     "properties": {
                         "sid": {"type": "integer"},
+                        "profile_id": {"type": "integer", "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"},
                         "asin": {"type": "string"},
                         "start_date": {"type": "string"},
                         "end_date": {"type": "string"},
@@ -1284,6 +1303,7 @@ class LingxingMCPApplication:
                     _required_text(args, "asin"),
                     _required_text(args, "start_date"),
                     _required_text(args, "end_date"),
+                    profile_id=_optional_int(args, "profile_id"),
                 ),
             ),
             "lingxing_ads_operation_logs": ToolDefinition(
@@ -1328,48 +1348,134 @@ class LingxingMCPApplication:
         allowed_names = self.role_tool_names.get(role)
         if allowed_names is None:
             return {}
-        if role == "restricted_operations":
-            allowed_names = allowed_names - RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES
         unknown_names = sorted(allowed_names.difference(self.tools))
         if unknown_names:
             sys.stderr.write(f"Ignoring unknown MCP tool names for role {role}: {', '.join(unknown_names)}\n")
         return {name: tool for name, tool in self.tools.items() if name in allowed_names}
 
     def list_tools(self, auth_match: AuthMatch | None = None) -> list[dict[str, Any]]:
+        try:
+            auth_match = self._resolve_erp_scope(auth_match)
+        except LingxingConfigError:
+            return []
+        if (
+            self.erp_scope is not None and auth_match is not None
+            and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES and not auth_match.allowed_sids
+        ):
+            return []
         return [tool.as_mcp_tool() for tool in self._tools_for_auth(auth_match).values()]
 
+    def _resolve_erp_scope(self, match: AuthMatch | None) -> AuthMatch | None:
+        if self.erp_scope is not None and match is not None and _normalize_role(match.role) in ERP_SCOPED_ROLES:
+            return self.erp_scope.resolve(match)
+        return match
+
     def call_tool(self, name: str, arguments: dict[str, Any] | None, auth_match: AuthMatch | None = None) -> dict[str, Any]:
+        auth_match = self._resolve_erp_scope(auth_match)
         tool = self._tools_for_auth(auth_match).get(name)
         if tool is None:
             role = _normalize_role(auth_match.role if auth_match else None) or "minimal"
             raise LingxingConfigError(f"Tool is not available for this role or does not exist: {name} (role={role})")
-        scoped_arguments = self._restricted_operations_arguments(name, arguments or {}, auth_match)
-        result = tool.handler(scoped_arguments)
-        return self._filter_restricted_operations_result(name, result, auth_match)
+        scoped_arguments = self._erp_scoped_arguments(name, arguments or {}, auth_match)
+        scoped = auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
+        used_profiles: set[int] = set()
+        ad_account_profiles: set[int] = set()
+        recheck = self._request_scope_check(name, scoped_arguments, auth_match, used_profiles)
+        if recheck is not None and name == "lingxing_smoke_check":
+            def check_ad_profile(profile_id: int) -> None:
+                latest = recheck()
+                if (scoped_arguments["sid"], profile_id) not in (latest.profile_store_pairs or ()):
+                    raise LingxingConfigError("广告 Profile 授权已失效", code="erp_scope_changed")
 
-    def _restricted_operations_arguments(
+            scoped_arguments["_check_ad_profile"] = check_ad_profile
+            scoped_arguments["_bind_ad_profile"] = used_profiles.add
+            scoped_arguments["_capture_ad_profiles"] = ad_account_profiles.update
+        try:
+            with (
+                scoped_erp_error_view() if scoped else nullcontext(),
+                openapi_request_guard(recheck) if recheck is not None else nullcontext(),
+            ):
+                result = tool.handler(scoped_arguments)
+        except Exception:
+            if recheck is not None:
+                try:
+                    recheck()
+                except LingxingConfigError as denied:
+                    raise denied from None
+            raise
+        if recheck is not None:
+            auth_match = recheck()
+            if name == "lingxing_smoke_check":
+                data = result.get("data") or {}
+                counts = data.get("sample_counts") or {}
+                if "ad_accounts" in counts:
+                    sid = scoped_arguments["sid"]
+                    counts["ad_accounts"] = sum(
+                        store == sid and profile in ad_account_profiles
+                        for store, profile in auth_match.profile_store_pairs or ()
+                    )
+        if (
+            auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
+            and name in REPORT_EXPORT_TOOLS and name != "lingxing_report_export_download"
+        ):
+            return self.report_access.wrap_result(result, auth_match, _required_int(scoped_arguments, "sid"))
+        return self._filter_erp_scoped_result(name, result, auth_match)
+
+    def _request_scope_check(
+        self, name: str, arguments: dict[str, Any], member: AuthMatch | None, used_profiles: set[int],
+    ) -> Callable[[], AuthMatch] | None:
+        scope = self.erp_scope
+        if scope is None or member is None or _normalize_role(member.role) not in ERP_SCOPED_ROLES:
+            return None
+        properties = self.tools[name].input_schema["properties"]
+        sid = _optional_int(arguments, "sid") if "sid" in properties else None
+        sids = {sid} if sid is not None else set()
+        for key in ("sids", "storeId"):
+            if key in properties:
+                sids.update(arguments.get(key, []))
+        profiles: set[int] = set()
+        if "profile_id" in properties or name == "lingxing_asin_ads_daily_rollup":
+            profile = _optional_int(arguments, "profile_id")
+            if profile is not None:
+                profiles.add(profile)
+
+        def recheck() -> AuthMatch:
+            latest = scope.resolve(member)
+            required_profiles = profiles | used_profiles
+            if (
+                not latest.allowed_sids or not sids.issubset(latest.allowed_sids)
+                or not required_profiles.issubset(latest.allowed_profile_ids)
+                or (sid is not None and not {(sid, profile) for profile in required_profiles}.issubset(latest.profile_store_pairs or ()))
+            ):
+                raise LingxingConfigError("ERP 权限在调用期间收窄，已停止请求或返回", code="erp_scope_changed")
+            return latest
+
+        return recheck
+
+    def _erp_scoped_arguments(
         self,
         name: str,
         arguments: dict[str, Any],
         auth_match: AuthMatch | None,
     ) -> dict[str, Any]:
         role = _normalize_role(auth_match.role if auth_match else None) or "minimal"
-        if role != "restricted_operations":
+        if role not in ERP_SCOPED_ROLES:
             return arguments
         if auth_match is None or auth_match.lingxing_uid is None:
-            raise LingxingConfigError("受限运营账号未绑定领星 ERP UID")
+            raise LingxingConfigError("当前账号未绑定领星 ERP UID")
         allowed_sids = set(auth_match.allowed_sids)
         if not allowed_sids:
-            raise LingxingConfigError("受限运营账号没有可访问的店铺 SID")
+            raise LingxingConfigError("当前账号没有可访问的店铺 SID")
 
         scoped = dict(arguments)
         properties = set((self.tools[name].input_schema.get("properties") or {}).keys())
+        sid = None
         if "sid" in properties:
             sid = _optional_int(scoped, "sid")
             if sid is not None and sid not in allowed_sids:
                 raise LingxingConfigError(f"当前账号无权访问店铺 SID: {sid}")
             if sid is None and name == "lingxing_smoke_check":
-                scoped["sid"] = min(allowed_sids)
+                sid = scoped["sid"] = min(allowed_sids)
         if "sids" in properties:
             requested_sids = set(_list_of_ints(scoped, "sids") or [])
             denied_sids = sorted(requested_sids - allowed_sids)
@@ -1383,23 +1489,55 @@ class LingxingMCPApplication:
                 raise LingxingConfigError(f"当前账号无权访问店铺 SID: {denied_sids}")
             scoped["storeId"] = sorted(requested_sids or allowed_sids)
 
-        if scoped.get("profile_id") not in (None, ""):
-            profile_id = int(scoped["profile_id"])
-            if profile_id not in set(auth_match.allowed_profile_ids):
-                raise LingxingConfigError(f"当前账号无权访问广告 Profile ID: {profile_id}")
         for key in ("seller_id", "seller_ids", "amazon_seller_ids"):
             if scoped.get(key) not in (None, "", []):
-                raise LingxingConfigError(f"受限运营账号不接受 {key}，请改用已授权的 sid/sids")
+                raise LingxingConfigError(f"当前账号不接受 {key}，请改用已授权的 sid/sids")
+
+        if name in REPORT_EXPORT_TOOLS:
+            if sid is None:
+                raise LingxingConfigError("报告导出工具必须提供已授权的店铺 SID")
+            if any(scoped.get(key) not in (None, "", []) for key in ("region", "marketplace_ids", "url")):
+                raise LingxingConfigError("当前账号不接受自定义报告区域、站点或直接下载 URL")
+            if name == "lingxing_report_export_download" and not (scoped.get("task_id") or scoped.get("report_document_id")):
+                raise LingxingConfigError("报告下载需要网关签发的任务或文档标识")
+            for key in ("task_id", "report_document_id"):
+                if scoped.get(key) not in (None, ""):
+                    scoped[key] = self.report_access.unwrap(scoped[key], key, auth_match, sid)
+
+        profile_id = _optional_int(scoped, "profile_id") if "profile_id" in properties else None
+        allowed_profiles = set(auth_match.allowed_profile_ids)
+        spec = ENDPOINT_SPECS_BY_NAME.get(name)
+        uses_profile = name in {"lingxing_asin_ads_daily_rollup", "lingxing_asin_weekly_rollup"} or (
+            "profile_id" in properties and name != "lingxing_ad_accounts"
+        )
+        pairs = auth_match.profile_store_pairs
+        store_profiles = {profile for store, profile in pairs or () if sid == store}
+        if uses_profile and spec is not None and spec.profile_type != "seller":
+            raise LingxingConfigError("当前权限快照只支持 seller 广告账号")
+        if uses_profile and profile_id is None:
+            if len(store_profiles) != 1:
+                raise LingxingConfigError("无法唯一确定该店铺的已授权广告 Profile ID")
+            profile_id = scoped["profile_id"] = next(iter(store_profiles))
+        if profile_id is not None and profile_id not in allowed_profiles:
+            raise LingxingConfigError(f"当前账号无权访问广告 Profile ID: {profile_id}")
+        if profile_id is not None and sid is not None and pairs is not None and profile_id not in store_profiles:
+            raise LingxingConfigError("该广告 Profile ID 不属于指定店铺")
+        if name == "lingxing_smoke_check":
+            scoped["_allowed_profile_ids"] = store_profiles if pairs is not None else allowed_profiles
+        if name not in STORE_SCOPE_EXCEPTIONS and sid is None and profile_id is None and not (
+            {"sids", "storeId"} & properties
+        ):
+            raise LingxingConfigError("该工具无法验证当前账号的店铺范围")
         return scoped
 
-    def _filter_restricted_operations_result(
+    def _filter_erp_scoped_result(
         self,
         name: str,
         result: dict[str, Any],
         auth_match: AuthMatch | None,
     ) -> dict[str, Any]:
         role = _normalize_role(auth_match.role if auth_match else None) or "minimal"
-        if role != "restricted_operations":
+        if role not in ERP_SCOPED_ROLES:
             return result
         allowed_sids = set(auth_match.allowed_sids if auth_match else ())
         if name == "lingxing_return_analysis":
@@ -1427,15 +1565,21 @@ class LingxingMCPApplication:
         if name not in {"lingxing_seller_lists", "lingxing_ad_accounts"}:
             return result
         allowed_profiles = set(auth_match.allowed_profile_ids if auth_match else ())
+        pairs = auth_match.profile_store_pairs if auth_match else None
         data = result.get("data")
         if not isinstance(data, list):
             return result
         filtered = []
         for row in data:
-            if not isinstance(row, dict) or int(row.get("sid") or 0) not in allowed_sids:
+            if not isinstance(row, dict):
                 continue
-            if name == "lingxing_ad_accounts" and int(row.get("profile_id") or 0) not in allowed_profiles:
+            sid = int(row.get("sid") or 0)
+            if sid not in allowed_sids:
                 continue
+            if name == "lingxing_ad_accounts":
+                profile_id = int(row.get("profile_id") or 0)
+                if profile_id not in allowed_profiles or (pairs is not None and (sid, profile_id) not in pairs):
+                    continue
             filtered.append(row)
         scoped_result = dict(result)
         scoped_result["data"] = filtered
@@ -1535,13 +1679,9 @@ class LingxingMCPApplication:
             "isError": is_error,
         }
 
-    def _tool_error_payload(self, exc: Exception) -> dict[str, Any]:
-        if isinstance(exc, LingxingClientError):
-            error = exc.to_dict()
-            endpoint = exc.endpoint or "unknown"
-        else:
-            error = {"message": str(exc)}
-            endpoint = "unknown"
+    def _tool_error_payload(self, exc: Exception, *, scoped: bool = False) -> dict[str, Any]:
+        error = public_erp_error(exc, scoped=scoped)
+        endpoint = (exc.endpoint or "unknown") if not scoped and isinstance(exc, LingxingClientError) else "unknown"
         return {
             "ok": False,
             "error": error,
@@ -1552,7 +1692,7 @@ class LingxingMCPApplication:
                 "sid": None,
                 "date_range": None,
             },
-            "warnings": [str(exc)],
+            "warnings": [error["message"] if scoped else str(exc)],
         }
 
     def _jsonrpc_result(self, request_id: Any, result: Any) -> dict[str, Any]:
@@ -1587,10 +1727,11 @@ class LingxingMCPApplication:
                 arguments = params.get("arguments") or {}
                 result = self.call_tool(name, arguments, auth_match)
                 return self._jsonrpc_result(request_id, self._tool_result(result))
-            except LingxingClientError as exc:
-                return self._jsonrpc_result(request_id, self._tool_result(self._tool_error_payload(exc), is_error=True))
-            except Exception as exc:  # pragma: no cover - defensive guard
-                return self._jsonrpc_result(request_id, self._tool_result(self._tool_error_payload(exc), is_error=True))
+            except Exception as exc:
+                scoped = auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
+                return self._jsonrpc_result(
+                    request_id, self._tool_result(self._tool_error_payload(exc, scoped=scoped), is_error=True),
+                )
         if request_id is None:
             return None
         return self._jsonrpc_error(request_id, -32601, f"Method not found: {method}")
@@ -1834,6 +1975,20 @@ def _build_http_handler(
     return Handler
 
 
+class _LingxingHTTPServer(ThreadingHTTPServer):
+    def __init__(self, host: str, port: int, app: LingxingMCPApplication, auth: BearerAuthConfig, logger: MCPAuditLogger | None):
+        self.auth = auth
+        self.erp_scope = app.erp_scope
+        super().__init__((host, port), _build_http_handler(app, auth, logger))
+        if self.erp_scope is not None:
+            self.erp_scope.start()
+
+    def server_close(self) -> None:
+        if self.erp_scope is not None:
+            self.erp_scope.stop()
+        super().server_close()
+
+
 def create_http_server(
     host: str,
     port: int,
@@ -1842,10 +1997,17 @@ def create_http_server(
     tokens_file: str = "",
     app: LingxingMCPApplication | None = None,
     audit_logger: MCPAuditLogger | None = None,
-) -> ThreadingHTTPServer:
+) -> _LingxingHTTPServer:
     application = app or LingxingMCPApplication()
     auth = load_bearer_auth_config(bootstrap_token=bearer_token, tokens_file=tokens_file)
-    return ThreadingHTTPServer((host, port), _build_http_handler(application, auth, audit_logger))
+    if application.erp_scope is None:
+        members = [
+            record for record in auth.records if record.is_active and _normalize_role(record.role) in ERP_SCOPED_ROLES
+        ]
+        if members:
+            uids = {record.lingxing_uid for record in members if record.lingxing_uid is not None}
+            application.erp_scope = ERPScopeRefresh.from_env(application.service, uids)
+    return _LingxingHTTPServer(host, port, application, auth, audit_logger)
 
 
 def run_http_server(
@@ -1856,11 +2018,10 @@ def run_http_server(
     tokens_file: str = "",
     app: LingxingMCPApplication | None = None,
 ) -> int:
-    auth = load_bearer_auth_config(bootstrap_token=bearer_token, tokens_file=tokens_file)
-    server = ThreadingHTTPServer((host, port), _build_http_handler(app or LingxingMCPApplication(), auth))
+    server = create_http_server(host, port, bearer_token=bearer_token, tokens_file=tokens_file, app=app)
     print(
         json.dumps(
-            {"host": host, "port": port, "mode": "http", "server": SERVER_NAME, "auth": auth.summary()},
+            {"host": host, "port": port, "mode": "http", "server": SERVER_NAME, "auth": server.auth.summary()},
             ensure_ascii=False,
         )
     )

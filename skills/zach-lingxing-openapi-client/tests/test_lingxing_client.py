@@ -5,6 +5,8 @@ import io
 import json
 import sys
 import unittest
+import urllib.error
+import urllib.request
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -16,8 +18,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lib.lingxing_openapi import (  # noqa: E402
+    LingxingClientError,
     LingxingOpenAPIClient,
     LingxingRequestError,
+    LingxingTransportError,
     RawResponse,
     TokenBundle,
     build_sign_payload,
@@ -25,6 +29,7 @@ from lib.lingxing_openapi import (  # noqa: E402
     generate_sign,
     hint_for_business_error,
 )
+from lib.lingxing_openapi.client import openapi_request_budget  # noqa: E402
 
 
 class StubClient(LingxingOpenAPIClient):
@@ -57,6 +62,74 @@ class StubClient(LingxingOpenAPIClient):
 
 
 class LingxingClientTests(unittest.TestCase):
+    def test_strict_offset_pagination_requires_complete_consistent_pages(self) -> None:
+        valid = [{"code": 0, "data": [{"id": 1}, {"id": 2}], "total": 3},
+                 {"code": 0, "data": [{"id": 3}], "total": 3}]
+        client = StubClient()
+        client.page_responses = valid[:]
+        with patch.object(client, "_apply_rate_limit"):
+            page = client.paged_post_detailed("/fixture", {}, page_size=2, strict_offset_max_pages=2)
+        self.assertEqual([row["id"] for row in page.rows], [1, 2, 3])
+        for bad, requests in (
+            ([{"code": 0, "data": [{"id": 1}]}], 1),
+            ([{"code": 0, "data": None, "total": 0}], 1),
+            ([{"code": 0, "data": [{"id": 1}], "total": 5}], 1),
+            ([valid[0], {"code": 0, "data": [], "total": 3}], 2),
+            ([valid[0], {"code": 0, "data": [{"id": 3}], "total": 4}], 2),
+            ([valid[0], {"code": 0, "data": [{"id": 1}], "total": 3}], 2),
+        ):
+            with self.subTest(bad=bad):
+                client = StubClient()
+                client.page_responses = bad[:]
+                with patch.object(client, "_apply_rate_limit"), self.assertRaises(LingxingRequestError):
+                    client.paged_post_detailed("/fixture", {}, page_size=2, strict_offset_max_pages=2)
+                self.assertEqual(len(client.request_bodies), requests)
+
+    def test_request_budget_caps_transport_timeout_and_rejects_late_response(self) -> None:
+        client = StubClient()
+        request = urllib.request.Request("https://example.invalid/fixture")
+        with patch("lib.lingxing_openapi.client.time.monotonic", side_effect=[10, 10, 13]), patch(
+            "lib.lingxing_openapi.client.urllib.request.urlopen",
+        ) as send:
+            with openapi_request_budget(2), self.assertRaises(LingxingRequestError) as cm:
+                client._request_bytes(request, endpoint="/fixture")
+        send.assert_called_once_with(request, timeout=2)
+        self.assertEqual(cm.exception.code, "request_budget_exceeded")
+
+    def test_http_throttle_preserves_retry_after_without_refresh_fallback(self) -> None:
+        client = StubClient()
+        request = urllib.request.Request("https://example.invalid/rate-limit-fixture")
+        upstream = urllib.error.HTTPError(request.full_url, 429, "fixture", {"Retry-After": "1200"}, io.BytesIO(b""))
+        with patch.dict("os.environ", {"LINGXING_OPENAPI_RATE_LIMIT_ENABLED": "1", "LINGXING_OPENAPI_RATE_LIMIT_WAIT_TIMEOUT": "0"}):
+            with patch("lib.lingxing_openapi.client.urllib.request.urlopen", side_effect=upstream) as send:
+                with self.assertRaises(LingxingTransportError) as cm:
+                    client._request_bytes(request, endpoint="/rate-limit-fixture")
+                with self.assertRaises(LingxingRequestError):
+                    client._request_bytes(request, endpoint="/rate-limit-fixture")
+                send.assert_called_once()
+            with self.assertRaises(LingxingRequestError) as rate_error:
+                client._apply_rate_limit("/rate-limit-fixture")
+            self.assertEqual(rate_error.exception.code, "local_rate_limit_timeout")
+        self.assertEqual(cm.exception.details["retry_after_seconds"], 1200)
+        for error in (cm.exception, rate_error.exception, LingxingRequestError("fixture", code="request_budget_exceeded")):
+            with self.subTest(code=error.code), patch.object(
+                client, "get_cached_token", return_value=TokenBundle("old", "refresh", 1),
+            ), patch.object(client, "refresh_access_token", side_effect=error), patch.object(client, "fetch_access_token") as fetch:
+                with self.assertRaises(LingxingClientError):
+                    client.ensure_access_token()
+                fetch.assert_not_called()
+
+    def test_ad_catalog_budget_never_acquires_or_refreshes_token(self) -> None:
+        client = StubClient()
+        with patch.object(client, "get_cached_token", return_value=TokenBundle("expired", "refresh", 1)), patch.object(
+            client, "fetch_access_token",
+        ) as fetch, patch.object(client, "refresh_access_token") as refresh, openapi_request_budget(60, cached_token_only=True):
+            with self.assertRaises(LingxingRequestError) as cm:
+                client.ensure_access_token()
+        self.assertEqual(cm.exception.code, "ad_scope_token_pending")
+        fetch.assert_not_called()
+        refresh.assert_not_called()
+
     def test_build_sign_payload_skips_empty_string_but_keeps_null(self) -> None:
         payload = build_sign_payload(
             {
