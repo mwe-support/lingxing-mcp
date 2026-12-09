@@ -16,7 +16,7 @@ from typing import Any, Callable
 from .ad_management import AD_OPERATION_LOGS_ENDPOINT, AdManagementRequest
 from .client import DEFAULT_TOKEN_CACHE, LingxingOpenAPIClient, DownloadedFile, PagedRows, extract_path_value, openapi_request_guard
 from .endpoint_specs import ENDPOINT_SPECS_BY_NAME, EndpointSpec
-from .errors import LingxingClientError, LingxingConfigError
+from .errors import LingxingClientError, LingxingConfigError, public_erp_error
 from .multi_channel_orders import MultiChannelOrderQuery, query_multi_channel_orders
 from .store_scope import record_sid
 from .fba_shipments import query_fba_shipments
@@ -301,12 +301,13 @@ class LingxingOpenAPIService:
                 }
             except LingxingClientError as exc:
                 ok = False
+                error = public_erp_error(exc)
                 data["connectivity"] = {
                     "auth_ok": False,
-                    "message": exc.message,
+                    "message": error["message"],
                 }
-                data["error"] = exc.to_dict()
-                warnings.append(str(exc))
+                data["error"] = error
+                warnings.append(error["message"])
         else:
             warnings.append("缺少领星 App ID 或 App Secret，无法完成鉴权连通性检查。")
         return self._result(
@@ -685,7 +686,7 @@ class LingxingOpenAPIService:
                         if sid_int in order_sids:
                             store_by_sid[sid_int] = dict(seller)
             except LingxingClientError as exc:
-                warnings.append("订单已返回，但店铺列表查询失败，未能补充店铺名。" + f" {exc.message}")
+                warnings.append("订单已返回，但店铺列表查询失败，未能补充店铺名。" + f" {public_erp_error(exc)['message']}")
 
         stores: list[dict[str, Any]] = []
         for sid_value in sorted(order_sids):
@@ -1235,7 +1236,7 @@ class LingxingOpenAPIService:
                     if sku:
                         local_cost_by_sku[sku] = dict(item)
             except LingxingClientError as exc:
-                warnings.append(f"local_product_costs fallback failed: {exc.message}")
+                warnings.append(f"local_product_costs fallback failed: {public_erp_error(exc)['message']}")
 
         items: list[dict[str, Any]] = []
         for item_asin in asins:
@@ -2679,7 +2680,7 @@ class LingxingOpenAPIService:
                 target_row = next((row for row in rows if str(row.get("asin") or "") == asin), None)
                 promotion_by_date[current_date] = list(target_row.get("promotion_labels") or []) if target_row else []
             except LingxingClientError as exc:
-                warnings.append(f"{current_date} 促销解析失败: {exc.message}")
+                warnings.append(f"{current_date} 促销解析失败: {public_erp_error(exc)['message']}")
                 promotion_by_date[current_date] = []
 
         weekly: dict[str, dict[str, Any]] = {}
@@ -2758,6 +2759,7 @@ class LingxingOpenAPIService:
         allowed_profile_ids: set[int] | None = None,
         check_ad_profile: Callable[[int], None] | None = None,
         bind_ad_profile: Callable[[int], None] | None = None,
+        capture_ad_profiles: Callable[[list[int]], None] | None = None,
     ) -> dict[str, Any]:
         sellers = self.seller_lists(status=1)["data"]
         if not sellers:
@@ -2826,7 +2828,7 @@ class LingxingOpenAPIService:
                 ad_profile_id = next(iter(ad_profiles), None)
                 sample_counts["ad_accounts"] = len(ad_profiles)
             except LingxingClientError as exc:
-                warnings.append("广告账号烟测失败。" if check_ad_profile is not None else f"ad_accounts 烟测失败: {exc.message}")
+                warnings.append(f"ad_accounts 烟测失败: {public_erp_error(exc)['message']}")
 
         if ad_profile_id is not None:
             if bind_ad_profile is not None:
@@ -2853,7 +2855,7 @@ class LingxingOpenAPIService:
                 except LingxingClientError as exc:
                     if check_ad_profile is not None:
                         check_ad_profile(ad_profile_id)
-                    warnings.append(f"{tool_name} 烟测失败: {exc.message}")
+                    warnings.append(f"{tool_name} 烟测失败: {public_erp_error(exc)['message']}")
         else:
             warnings.append("未找到广告 profile_id，跳过广告报表烟测。")
 
@@ -2882,7 +2884,7 @@ class LingxingOpenAPIService:
                 else:
                     source_manage_inventory_ok = result["ok"]
             except LingxingClientError as exc:
-                warnings.append(f"{tool_name} 烟测失败: {exc.message}")
+                warnings.append(f"{tool_name} 烟测失败: {public_erp_error(exc)['message']}")
 
         if check_ad_profile is not None:
             if ad_profile_id is not None:
@@ -2896,6 +2898,8 @@ class LingxingOpenAPIService:
                 still_authorized.append(profile)
             if "ad_accounts" in sample_counts:
                 sample_counts["ad_accounts"] = len(still_authorized)
+                if capture_ad_profiles is not None:
+                    capture_ad_profiles(still_authorized)
 
         data = {
             "sid": sid_value,

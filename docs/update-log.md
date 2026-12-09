@@ -2,6 +2,12 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-09: Restrict Errors From Shared ERP Catalogs
+
+- Added/removed tools and role allowlist changes: none. Scoped members no longer receive unvalidated upstream error bodies, messages or endpoint URLs, even when authorization is unchanged. Safe codes and numeric retry delays remain available, without changing internal retry handling or the audit ID.
+- Reproject the smoke account count against the final scope snapshot. Revoking an unselected Profile removes its contribution without rejecting the selected Profile's diagnostics.
+- Validation: 131 local tests and role-policy checks passed. Sanitized fixtures exercise real product, seller and ad catalog handlers for structured and HTTP errors, and a same-store count update between service return and gateway response. No production settings or deployment were changed.
+
 ## 2026-12-09: Verify Scoped Ads, Cached Products, and Derived Orders
 
 - Added/removed tools and role allowlist changes: none. Added optional `profile_id` to the existing ASIN daily advertising rollup and refreshed the tool snapshots. No production configuration or deployment changes.

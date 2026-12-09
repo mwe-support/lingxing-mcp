@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
@@ -70,9 +71,9 @@ class ERPScopeFixture:
 
 class ERPScopeTests(unittest.TestCase):
     @staticmethod
-    def http_auth(role: str) -> BearerAuthConfig:
+    def http_auth(role: str, uid: int = 11) -> BearerAuthConfig:
         return BearerAuthConfig(None, None, (AuthTokenRecord(
-            "operator-fixture", "fixture-token", "", "active", "", "", role=role, lingxing_uid=11,
+            "operator-fixture", "fixture-token", "", "active", "", "", role=role, lingxing_uid=uid,
         ),))
 
     def http_tool_call(self, app, auth, name, arguments, *, expect_error=True):
@@ -121,12 +122,72 @@ class ERPScopeTests(unittest.TestCase):
                 result = payload["result"]
                 if change == "unchanged":
                     self.assertEqual(result["structuredContent"]["error"]["code"], 9876)
-                    self.assertIn(detail, json.dumps(payload))
                 else:
                     expected = "erp_scope_unavailable" if change == "expired" else "erp_scope_changed"
                     self.assertEqual(result["structuredContent"]["error"]["code"], expected)
-                    self.assertNotIn(detail, json.dumps(payload))
-                    self.assertNotIn("/fixture/business", json.dumps(payload))
+                self.assertNotIn(detail, json.dumps(payload))
+                self.assertNotIn("/fixture/business", json.dumps(payload))
+
+    def test_shared_catalog_failures_never_serialize_raw_upstream_content_for_scoped_members(self) -> None:
+        fixture = ERPScopeFixture()
+        fixture.accounts[0]["seller"] = "First Shop"
+        fixture.accounts[1]["seller"] = "Second Shop"
+        sync = ERPScopeRefresh(fixture, {11, 22})
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        markers = ("opaque-message-fixture", "opaque-row-fixture", "opaque-detail-fixture", "opaque-query-fixture")
+        market_path = "/erp/sc/data/seller/allMarketplace"
+        cases = (
+            ("lingxing_product_search", "/bd/productPerformance/openApi/asinList", {"query": "fixture"}),
+            ("lingxing_seller_lists", SELLER_LIST, {}),
+            ("lingxing_ad_accounts", "/basicOpen/baseData/account/list", {}),
+        )
+        for tool, failing_path, params in cases:
+            for mode, error_code in (("business", "9876"), ("http", 503), ("unknown_code", "upstream_error")):
+                with self.subTest(tool=tool, mode=mode):
+                    client = LingxingOpenAPIClient(app_id="fixture", app_secret="fixture", base_url="https://example.invalid")
+                    service = LingxingOpenAPIService(client=client)
+                    app = LingxingMCPApplication(service=service, erp_scope=sync)
+
+                    def transport(request, *, timeout):
+                        path = urlsplit(request.full_url).path
+                        if path == failing_path:
+                            if tool == "lingxing_product_search":
+                                self.assertEqual(json.loads(request.data)["sid"], [101, 102])
+                            fields = {
+                                "code": markers[2] if mode == "unknown_code" else error_code,
+                                "msg": f"{markers[0]} https://example.invalid/report?sig={markers[3]}",
+                                "data": [{"sid": 102, "name": markers[1]}],
+                                "error_details": [{"detail": markers[2]}],
+                            }
+                            if mode == "http":
+                                raise HTTPError(request.full_url, 503, "fixture", {"Retry-After": "121"},
+                                                io.BytesIO(json.dumps(fields).encode()))
+                            response_body = fields
+                        elif path == SELLER_LIST:
+                            response_body = {"code": 0, "data": [{**store, "mid": 1, "status": 1} for store in fixture.sellers]}
+                        else:
+                            self.assertEqual(path, market_path)
+                            response_body = {"code": 0, "data": [{"mid": 1, "code": "US"}]}
+                        response = MagicMock()
+                        response.__enter__.return_value.read.return_value = json.dumps(response_body).encode()
+                        response.__enter__.return_value.info.return_value = {}
+                        response.__enter__.return_value.geturl.return_value = request.full_url
+                        return response
+
+                    with patch.object(client, "_apply_rate_limit"), patch.object(
+                        client, "_build_public_query", side_effect=lambda params: {"access_token": "fixture"},
+                    ), patch("lib.lingxing_openapi.client.urllib.request.urlopen", side_effect=transport):
+                        for uid in (11, 22):
+                            payload = self.http_tool_call(app, self.http_auth("operations", uid), tool, params)
+                            result = payload["result"]["structuredContent"]
+                            self.assertEqual(result["error"]["code"], error_code)
+                            self.assertEqual(result["meta"]["endpoint"], "unknown")
+                            self.assertEqual(result["error"].get("details"), {"retry_after_seconds": 121.0} if mode == "http" else None)
+                            serialized = json.dumps(payload)
+                            for marker in (*markers, "example.invalid", failing_path):
+                                self.assertNotIn(marker, serialized)
+                    self.assertIsNone(service._product_search_cache)
 
     def test_revoked_download_error_does_not_serialize_the_signed_url(self) -> None:
         fixture = ERPScopeFixture()
@@ -155,9 +216,11 @@ class ERPScopeTests(unittest.TestCase):
         self.assertNotIn("opaque-fixture-signature", json.dumps(payload))
 
     def test_smoke_ad_error_is_not_returned_after_profile_revocation_or_expiration(self) -> None:
-        for change in ("profile", "expired", "before_response", "unused", "unchanged"):
+        for change in ("profile", "expired", "before_response", "unused", "count_contributor", "unchanged"):
             with self.subTest(change=change):
                 fixture = ERPScopeFixture()
+                if change == "count_contributor":
+                    fixture.ads.append({"sid": 101, "profile_id": 903, "status": 1})
                 clock = [0.]
                 sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
                 self.assertTrue(sync.refresh())
@@ -192,10 +255,14 @@ class ERPScopeTests(unittest.TestCase):
                     if change in {"before_response", "unused"}:
                         fixture.ads = fixture.ads[1:] if change == "before_response" else fixture.ads[:1]
                         self.assertTrue(sync.refresh_profiles())
+                    elif change == "count_contributor":
+                        self.assertEqual(outcome["data"]["sample_counts"]["ad_accounts"], 2)
+                        fixture.ads = fixture.ads[:2]
+                        self.assertTrue(sync.refresh_profiles())
                     return outcome
 
                 service.smoke_check = smoke_and_refresh
-                expect_error = change not in {"unchanged", "unused"}
+                expect_error = change not in {"unchanged", "unused", "count_contributor"}
                 payload = self.http_tool_call(
                     app, self.http_auth("operations"), "lingxing_smoke_check", {"sid": 101, "date": "2026-12-08"},
                     expect_error=expect_error,
@@ -204,6 +271,7 @@ class ERPScopeTests(unittest.TestCase):
                 if not expect_error:
                     self.assertTrue(content["data"]["store_sales_ok"])
                     self.assertTrue(content["data"]["sp_product_ad_report_ok"])
+                    self.assertEqual(content["data"]["sample_counts"]["ad_accounts"], 1)
                 else:
                     self.assertEqual(content["error"]["code"], "erp_scope_changed")
                     self.assertNotIn(marker, json.dumps(payload))
@@ -393,7 +461,7 @@ class ERPScopeTests(unittest.TestCase):
                         before = len(fixture.calls)
                         result = tool_call(member, tool, 101)
                         self.assertTrue(result["isError"])
-                        self.assertIn("101", result["structuredContent"]["error"]["message"])
+                        self.assertEqual(result["structuredContent"]["error"]["code"], "scoped_request_invalid")
                         self.assertEqual(len(fixture.calls), before)
                         self.assertFalse(tool_call(member, tool, 102)["isError"])
                     calls = campaign_handler.call_count

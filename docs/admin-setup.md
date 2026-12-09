@@ -145,6 +145,8 @@ Order details and local product costs remain shared after the member check. FBA 
 
 Product search reuses the shared catalog but validates each returned ASIN and price/name source against the selected SID scope; unverified records do not participate in matching. Multi-channel orders validate each list row before requesting details and verify returned detail ownership. If transaction rows do not match the requested store, the entire transaction detail and its total are withheld. Advertising smoke checks with a revoked or expired Profile withhold the result. ASIN daily and weekly advertising rollups accept an explicit `profile_id` when needed to choose between authorized Profiles for a store.
 
+For ERP-scoped members, upstream failures use a fixed message and only an allowed error code and numeric retry delay. The gateway does not return the upstream body, endpoint URL or raw diagnostics, including errors from shared catalogs and partial tool warnings. Use the audit ID and safe error code to investigate; do not add raw responses to logs. The advertising smoke account count is projected again against the same final authorization snapshot used to validate the selected Profile.
+
 ---
 
 ## 第 6 步：做最小验证

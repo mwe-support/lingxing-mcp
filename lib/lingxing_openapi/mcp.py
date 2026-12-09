@@ -25,7 +25,7 @@ from .auth import AuthMatch, BearerAuthConfig, load_bearer_auth_config
 from .client import openapi_request_guard, rate_limit_policy_for_endpoint, rate_limit_runtime_settings
 from .endpoint_specs import ALL_ENDPOINT_SPECS, ENDPOINT_SPECS_BY_NAME
 from .erp_scope import ERPScopeRefresh
-from .errors import LingxingClientError, LingxingConfigError
+from .errors import LingxingClientError, LingxingConfigError, public_erp_error, scoped_erp_error_view
 from .multi_channel_orders import MultiChannelOrderQuery
 from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
 from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
@@ -1140,6 +1140,7 @@ class LingxingMCPApplication:
                     allowed_profile_ids=args.get("_allowed_profile_ids"),
                     check_ad_profile=args.get("_check_ad_profile"),
                     bind_ad_profile=args.get("_bind_ad_profile"),
+                    capture_ad_profiles=args.get("_capture_ad_profiles"),
                 ),
             ),
             "lingxing_ad_accounts": ToolDefinition(
@@ -1376,7 +1377,9 @@ class LingxingMCPApplication:
             role = _normalize_role(auth_match.role if auth_match else None) or "minimal"
             raise LingxingConfigError(f"Tool is not available for this role or does not exist: {name} (role={role})")
         scoped_arguments = self._erp_scoped_arguments(name, arguments or {}, auth_match)
+        scoped = auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
         used_profiles: set[int] = set()
+        ad_account_profiles: set[int] = set()
         recheck = self._request_scope_check(name, scoped_arguments, auth_match, used_profiles)
         if recheck is not None and name == "lingxing_smoke_check":
             def check_ad_profile(profile_id: int) -> None:
@@ -1386,8 +1389,12 @@ class LingxingMCPApplication:
 
             scoped_arguments["_check_ad_profile"] = check_ad_profile
             scoped_arguments["_bind_ad_profile"] = used_profiles.add
+            scoped_arguments["_capture_ad_profiles"] = ad_account_profiles.update
         try:
-            with openapi_request_guard(recheck) if recheck is not None else nullcontext():
+            with (
+                scoped_erp_error_view() if scoped else nullcontext(),
+                openapi_request_guard(recheck) if recheck is not None else nullcontext(),
+            ):
                 result = tool.handler(scoped_arguments)
         except Exception:
             if recheck is not None:
@@ -1398,6 +1405,15 @@ class LingxingMCPApplication:
             raise
         if recheck is not None:
             auth_match = recheck()
+            if name == "lingxing_smoke_check":
+                data = result.get("data") or {}
+                counts = data.get("sample_counts") or {}
+                if "ad_accounts" in counts:
+                    sid = scoped_arguments["sid"]
+                    counts["ad_accounts"] = sum(
+                        store == sid and profile in ad_account_profiles
+                        for store, profile in auth_match.profile_store_pairs or ()
+                    )
         if (
             auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
             and name in REPORT_EXPORT_TOOLS and name != "lingxing_report_export_download"
@@ -1663,13 +1679,9 @@ class LingxingMCPApplication:
             "isError": is_error,
         }
 
-    def _tool_error_payload(self, exc: Exception) -> dict[str, Any]:
-        if isinstance(exc, LingxingClientError):
-            error = exc.to_dict()
-            endpoint = exc.endpoint or "unknown"
-        else:
-            error = {"message": str(exc)}
-            endpoint = "unknown"
+    def _tool_error_payload(self, exc: Exception, *, scoped: bool = False) -> dict[str, Any]:
+        error = public_erp_error(exc, scoped=scoped)
+        endpoint = (exc.endpoint or "unknown") if not scoped and isinstance(exc, LingxingClientError) else "unknown"
         return {
             "ok": False,
             "error": error,
@@ -1680,7 +1692,7 @@ class LingxingMCPApplication:
                 "sid": None,
                 "date_range": None,
             },
-            "warnings": [str(exc)],
+            "warnings": [error["message"] if scoped else str(exc)],
         }
 
     def _jsonrpc_result(self, request_id: Any, result: Any) -> dict[str, Any]:
@@ -1715,10 +1727,11 @@ class LingxingMCPApplication:
                 arguments = params.get("arguments") or {}
                 result = self.call_tool(name, arguments, auth_match)
                 return self._jsonrpc_result(request_id, self._tool_result(result))
-            except LingxingClientError as exc:
-                return self._jsonrpc_result(request_id, self._tool_result(self._tool_error_payload(exc), is_error=True))
-            except Exception as exc:  # pragma: no cover - defensive guard
-                return self._jsonrpc_result(request_id, self._tool_result(self._tool_error_payload(exc), is_error=True))
+            except Exception as exc:
+                scoped = auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
+                return self._jsonrpc_result(
+                    request_id, self._tool_result(self._tool_error_payload(exc, scoped=scoped), is_error=True),
+                )
         if request_id is None:
             return None
         return self._jsonrpc_error(request_id, -32601, f"Method not found: {method}")
