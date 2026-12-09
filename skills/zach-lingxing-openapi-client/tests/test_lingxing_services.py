@@ -741,6 +741,36 @@ class LingxingServiceTests(unittest.TestCase):
                     ):
                         self.assertNotIn(marker, json.dumps(result))
 
+    def test_multi_channel_return_children_require_the_same_seller_order(self) -> None:
+        from lib.lingxing_openapi.multi_channel_orders import (
+            MCF_ORDER_LIST_ENDPOINT, MCF_RETURN_ENDPOINT, MultiChannelOrderQuery,
+        )
+
+        parent = {"sid": 101, "amazon_order_id": "fixture-order", "seller_fulfillment_order_id": "fixture-seller"}
+        for child_order in ("fixture-seller", "other-seller", None):
+            with self.subTest(child_order=child_order):
+                child = {"sid": "0101", "customer_comments": "fixture-note"}
+                if child_order is not None:
+                    child["order_id"] = child_order
+                detail = {**parent, "order_return_replace_tab": {"return_tab": [child]}}
+
+                def upstream(path, body):
+                    if path == MCF_ORDER_LIST_ENDPOINT:
+                        return {"data": {"records": [parent], "total": 1}}
+                    self.assertEqual(path, MCF_RETURN_ENDPOINT)
+                    return {"data": [detail]}
+
+                with patch.object(self.service.client, "post_json", side_effect=upstream):
+                    result = self.service.multi_channel_orders(MultiChannelOrderQuery(
+                        sids=[101], start_date="2026-06-20", end_date="2026-06-20", include_return_detail=True,
+                    ))
+                returned = result["data"]["records"][0]["return_detail"]
+                if child_order == "fixture-seller":
+                    self.assertEqual(returned, detail)
+                else:
+                    self.assertIsNone(returned)
+                    self.assertNotIn("fixture-note", json.dumps(result))
+
     def test_smoke_check_includes_extended_read_only_surfaces(self) -> None:
         result = self.service.smoke_check(sid=101, site_date="2026-03-20")
         self.assertTrue(result["ok"])

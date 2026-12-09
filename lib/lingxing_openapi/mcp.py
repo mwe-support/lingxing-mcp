@@ -1139,6 +1139,7 @@ class LingxingMCPApplication:
                     site_date=str(args.get("date") or "").strip() or None,
                     allowed_profile_ids=args.get("_allowed_profile_ids"),
                     check_ad_profile=args.get("_check_ad_profile"),
+                    bind_ad_profile=args.get("_bind_ad_profile"),
                 ),
             ),
             "lingxing_ad_accounts": ToolDefinition(
@@ -1375,7 +1376,8 @@ class LingxingMCPApplication:
             role = _normalize_role(auth_match.role if auth_match else None) or "minimal"
             raise LingxingConfigError(f"Tool is not available for this role or does not exist: {name} (role={role})")
         scoped_arguments = self._erp_scoped_arguments(name, arguments or {}, auth_match)
-        recheck = self._request_scope_check(name, scoped_arguments, auth_match)
+        used_profiles: set[int] = set()
+        recheck = self._request_scope_check(name, scoped_arguments, auth_match, used_profiles)
         if recheck is not None and name == "lingxing_smoke_check":
             def check_ad_profile(profile_id: int) -> None:
                 latest = recheck()
@@ -1383,6 +1385,7 @@ class LingxingMCPApplication:
                     raise LingxingConfigError("广告 Profile 授权已失效", code="erp_scope_changed")
 
             scoped_arguments["_check_ad_profile"] = check_ad_profile
+            scoped_arguments["_bind_ad_profile"] = used_profiles.add
         try:
             with openapi_request_guard(recheck) if recheck is not None else nullcontext():
                 result = tool.handler(scoped_arguments)
@@ -1403,7 +1406,7 @@ class LingxingMCPApplication:
         return self._filter_erp_scoped_result(name, result, auth_match)
 
     def _request_scope_check(
-        self, name: str, arguments: dict[str, Any], member: AuthMatch | None,
+        self, name: str, arguments: dict[str, Any], member: AuthMatch | None, used_profiles: set[int],
     ) -> Callable[[], AuthMatch] | None:
         scope = self.erp_scope
         if scope is None or member is None or _normalize_role(member.role) not in ERP_SCOPED_ROLES:
@@ -1422,10 +1425,11 @@ class LingxingMCPApplication:
 
         def recheck() -> AuthMatch:
             latest = scope.resolve(member)
+            required_profiles = profiles | used_profiles
             if (
                 not latest.allowed_sids or not sids.issubset(latest.allowed_sids)
-                or not profiles.issubset(latest.allowed_profile_ids)
-                or (sid is not None and not {(sid, profile) for profile in profiles}.issubset(latest.profile_store_pairs or ()))
+                or not required_profiles.issubset(latest.allowed_profile_ids)
+                or (sid is not None and not {(sid, profile) for profile in required_profiles}.issubset(latest.profile_store_pairs or ()))
             ):
                 raise LingxingConfigError("ERP 权限在调用期间收窄，已停止请求或返回", code="erp_scope_changed")
             return latest

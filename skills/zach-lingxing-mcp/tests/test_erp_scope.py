@@ -155,7 +155,7 @@ class ERPScopeTests(unittest.TestCase):
         self.assertNotIn("opaque-fixture-signature", json.dumps(payload))
 
     def test_smoke_ad_error_is_not_returned_after_profile_revocation_or_expiration(self) -> None:
-        for change in ("profile", "expired", "unchanged"):
+        for change in ("profile", "expired", "before_response", "unused", "unchanged"):
             with self.subTest(change=change):
                 fixture = ERPScopeFixture()
                 clock = [0.]
@@ -173,7 +173,7 @@ class ERPScopeTests(unittest.TestCase):
                 marker = "opaque-ad-diagnostic-fixture"
 
                 def endpoint(name, args):
-                    if name == "lingxing_ads_sp_product_ad_report" and change != "unchanged":
+                    if name == "lingxing_ads_sp_product_ad_report" and change in {"profile", "expired"}:
                         if change == "profile":
                             fixture.ads = fixture.ads[1:]
                             self.assertTrue(sync.refresh_profiles())
@@ -185,12 +185,23 @@ class ERPScopeTests(unittest.TestCase):
                     return {"ok": True, "data": [], "meta": {"endpoint": "/fixture"}}
 
                 service.run_endpoint_spec = Mock(side_effect=endpoint)
+                original = service.smoke_check
+
+                def smoke_and_refresh(**kwargs):
+                    outcome = original(**kwargs)
+                    if change in {"before_response", "unused"}:
+                        fixture.ads = fixture.ads[1:] if change == "before_response" else fixture.ads[:1]
+                        self.assertTrue(sync.refresh_profiles())
+                    return outcome
+
+                service.smoke_check = smoke_and_refresh
+                expect_error = change not in {"unchanged", "unused"}
                 payload = self.http_tool_call(
                     app, self.http_auth("operations"), "lingxing_smoke_check", {"sid": 101, "date": "2026-12-08"},
-                    expect_error=change != "unchanged",
+                    expect_error=expect_error,
                 )
                 content = payload["result"]["structuredContent"]
-                if change == "unchanged":
+                if not expect_error:
                     self.assertTrue(content["data"]["store_sales_ok"])
                     self.assertTrue(content["data"]["sp_product_ad_report_ok"])
                 else:
@@ -215,21 +226,25 @@ class ERPScopeTests(unittest.TestCase):
             },
             {"sids": [101], "local_name": "unverified conflicting title", "price_list": [{"local_name": "Display Known", "sid": 101}],
              "asins": [{"asin": "FIXTURE-KNOWN", "sid": 101}, {"asin": "CONFLICT-ASIN-FIXTURE", "sid": 102}]},
+            {"sids": [101], "local_name": "unverified parent title", "price_list": [{"local_name": "Display Verified", "sid": 101}],
+             "asins": [{"asin": "FIXTURE-PARENT", "sid": 101}], "parent_asins": [{"parent_asin": "PARENT-FIXTURE", "sid": 102}]},
             {"local_name": "Display Missing Parent", "asins": [{"asin": "MISSING-PARENT-FIXTURE", "sid": 101}]},
             {"sids": [101, "invalid"], "local_name": "Display Invalid Parent", "asins": [{"asin": "INVALID-PARENT-FIXTURE", "sid": 101}]},
-        ], page_count=3, total=4)
+        ], page_count=3, total=5)
         fixture.paged_post_detailed = Mock(return_value=page)
         app = LingxingMCPApplication(service=service, erp_scope=sync)
         alpha = AuthMatch("multi", "alpha-fixture", "", "operations", 11)
         beta = AuthMatch("multi", "beta-fixture", "", "operations", 22)
-        for actor, expected in ((alpha, {"FIXTURE-A", "FIXTURE-KNOWN"}), (beta, {"FIXTURE-B"}), (alpha, {"FIXTURE-A", "FIXTURE-KNOWN"})):
+        alpha_asins = {"FIXTURE-A", "FIXTURE-KNOWN", "FIXTURE-PARENT"}
+        for actor, expected in ((alpha, alpha_asins), (beta, {"FIXTURE-B"}), (alpha, alpha_asins)):
             result = app.call_tool("lingxing_product_search", {"query": "Display"}, actor)
             matches = result["data"]["matches"]
             self.assertEqual({asin for row in matches for asin in row["asins"]}, expected)
             self.assertNotIn("catalog_row_count", result["meta"])
             self.assertNotIn("unverified", json.dumps(matches))
             self.assertEqual(result["meta"]["page_count"], 0)
-        for phrase in ("Unknown quote marker", "Invalid quote marker", "unverified conflicting title", "unverified summary title"):
+        for phrase in ("Unknown quote marker", "Invalid quote marker", "unverified conflicting title",
+                       "unverified summary title", "unverified parent title"):
             self.assertEqual(app.call_tool("lingxing_product_search", {"query": phrase}, alpha)["data"]["matches"], [])
         fixture.paged_post_detailed.assert_called_once()
 

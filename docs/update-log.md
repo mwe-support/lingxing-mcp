@@ -5,9 +5,9 @@ This log records MCP tool-surface changes. Each entry must list added tools, rem
 ## 2026-12-09: Verify Scoped Ads, Cached Products, and Derived Orders
 
 - Added/removed tools and role allowlist changes: none. Added optional `profile_id` to the existing ASIN daily advertising rollup and refreshed the tool snapshots. No production configuration or deployment changes.
-- Scoped smoke checks withhold results when an advertising Profile used by the check is revoked or expires. The shared product catalog is projected by verified parent and child SIDs on every call without exposing enterprise counts.
-- Multi-channel orders validate the list scope before requesting detail and validate the returned order/SID binding, including nested details and transaction rows. Incomplete ownership evidence withholds the transaction aggregate.
-- Validation: 129 offline tests and role-policy checks passed. Sanitized fixtures cover ad errors, cold/warm cache and alternating members, multi-channel detail and revocation, and explicit or expired Profile selection.
+- Scoped smoke checks bind the Profile actually used to the final gateway authorization check, withholding results or errors when it is revoked or expires. The shared product catalog is projected by verified parent, ASIN, price and parent-ASIN SIDs on every call without exposing enterprise counts.
+- Multi-channel orders validate the list scope before requesting detail and validate returned detail identity, including nested return order IDs and transaction row SIDs. Incomplete ownership evidence withholds the relevant detail and any unverified transaction aggregate.
+- Validation: 130 offline tests and role-policy checks passed. Sanitized fixtures cover ad errors and final response authorization, cold/warm cache and alternating members, multi-channel detail and revocation, and explicit or expired Profile selection.
 
 ## 2026-12-09: Recheck ERP Scope on Upstream Errors
 

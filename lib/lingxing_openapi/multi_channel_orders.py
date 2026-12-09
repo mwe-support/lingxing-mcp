@@ -156,7 +156,8 @@ def _normalize_records(rows: list[dict[str, Any]], requested_sids: set[int]) -> 
     records: list[dict[str, Any]] = []
     for row in rows:
         sid = record_sid(row.get("sid"))
-        if sid is None or sid not in requested_sids or not _matches_embedded_sids(row, sid):
+        seller_order = str(row.get("seller_fulfillment_order_id") or "").strip() or None
+        if sid is None or sid not in requested_sids or not _matches_embedded_sids(row, sid, seller_order):
             continue
         record = {**row, "sid": sid}
         record.setdefault("items", record.get("listing_info") or [])
@@ -222,7 +223,7 @@ def _attach_batch_detail(
             raise LingxingConfigError(f"{endpoint} 返回 data 不是数组")
         for detail in data:
             key = _order_key(detail.get("sid"), detail.get("seller_fulfillment_order_id")) if isinstance(detail, dict) else None
-            if key is None or key not in requested or not _matches_embedded_sids(detail, key[0]):
+            if key is None or key not in requested or not _matches_embedded_sids(detail, *key):
                 dropped = True
                 continue
             if len(expected_orders[key]) != 1 or (
@@ -273,9 +274,9 @@ def _order_key(sid: Any, seller_fulfillment_order_id: Any) -> tuple[int, str] | 
     return (parsed, order) if parsed is not None and order else None
 
 
-def _matches_embedded_sids(value: Any, sid: int) -> bool:
+def _matches_embedded_sids(value: Any, sid: int, seller_order_id: str | None = None) -> bool:
     if isinstance(value, list):
-        return all(_matches_embedded_sids(item, sid) for item in value)
+        return all(_matches_embedded_sids(item, sid, seller_order_id) for item in value)
     if not isinstance(value, dict):
         return True
     if "sid" in value and record_sid(value["sid"]) != sid:
@@ -288,7 +289,11 @@ def _matches_embedded_sids(value: Any, sid: int) -> bool:
             or any(not isinstance(row, dict) or record_sid(row.get("sid")) != sid for row in rows)
         ):
             return False
-    return all(_matches_embedded_sids(item, sid) for item in value.values())
+        if key == "return_tab" and rows and (
+            not seller_order_id or any(str(row.get("order_id") or "").strip() != seller_order_id for row in rows)
+        ):
+            return False
+    return all(_matches_embedded_sids(item, sid, seller_order_id) for item in value.values())
 
 
 def _matches_amazon_order(record: dict[str, Any], order_id: str) -> bool:

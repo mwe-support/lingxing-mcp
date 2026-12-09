@@ -468,10 +468,11 @@ class LingxingOpenAPIService:
                 continue
             local_names = [str(item.get("local_name") or "").strip() for item in price_list]
             item_names = []
+            parent_asins = row.get("parent_asins", [])
             # The summary name/title may describe any store represented by this row.
-            if row_sids <= selected_sids and all(
+            if isinstance(parent_asins, list) and row_sids <= selected_sids and all(
                 isinstance(item, dict) and record_sid(item.get("sid")) in row_sids
-                for group in (raw_prices, raw_asins) for item in group
+                for group in (raw_prices, raw_asins, parent_asins) for item in group
             ):
                 local_names.insert(0, str(row.get("local_name") or "").strip())
                 item_names.append(str(row.get("item_name") or "").strip())
@@ -2756,6 +2757,7 @@ class LingxingOpenAPIService:
         self, sid: int | None = None, site_date: str | None = None, *,
         allowed_profile_ids: set[int] | None = None,
         check_ad_profile: Callable[[int], None] | None = None,
+        bind_ad_profile: Callable[[int], None] | None = None,
     ) -> dict[str, Any]:
         sellers = self.seller_lists(status=1)["data"]
         if not sellers:
@@ -2827,6 +2829,8 @@ class LingxingOpenAPIService:
                 warnings.append("广告账号烟测失败。" if check_ad_profile is not None else f"ad_accounts 烟测失败: {exc.message}")
 
         if ad_profile_id is not None:
+            if bind_ad_profile is not None:
+                bind_ad_profile(ad_profile_id)
             for tool_name, count_key, ok_key in (
                 ("lingxing_ads_sp_product_ad_report", "sp_product_ad_report", "sp_product_ad_report_ok"),
                 ("lingxing_ads_sd_product_ad_report", "sd_product_ad_report", "sd_product_ad_report_ok"),
