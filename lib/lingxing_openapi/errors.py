@@ -107,19 +107,27 @@ def scoped_erp_error_view() -> Iterator[None]:
         _SCOPED_ERROR_VIEW.reset(token)
 
 
+def safe_erp_error_code(code: Any) -> int | str | None:
+    if type(code) is int and 0 < code < 100_000_000:
+        return code
+    if isinstance(code, str) and (
+        code in _SAFE_ERROR_MESSAGES or (0 < len(code) <= 8 and code.isascii() and code.isdecimal())
+    ):
+        return code
+    return None
+
+
 def public_erp_error(exc: Exception, *, scoped: bool | None = None) -> dict[str, Any]:
     if not (scoped if scoped is not None else _SCOPED_ERROR_VIEW.get()):
         return exc.to_dict() if isinstance(exc, LingxingClientError) else {"message": str(exc)}
 
-    code = exc.code if isinstance(exc, LingxingClientError) else None
+    code = safe_erp_error_code(exc.code) if isinstance(exc, LingxingClientError) else None
     error: dict[str, Any] = {"code": "upstream_error", "message": "领星接口请求失败，请稍后重试或凭请求审计 ID 联系管理员。"}
     if isinstance(exc, LingxingConfigError):
         error = {"code": "scoped_request_invalid", "message": "请求未通过校验，请检查工具参数和账号授权。"}
     if isinstance(code, str) and code in _SAFE_ERROR_MESSAGES:
         error = {"code": code, "message": _SAFE_ERROR_MESSAGES[code]}
-    elif type(code) is int and 0 < code < 100_000_000:
-        error["code"] = code
-    elif isinstance(code, str) and 0 < len(code) <= 8 and code.isascii() and code.isdecimal():
+    elif code is not None:
         error["code"] = code
 
     retry_after = exc.details.get("retry_after_seconds") if isinstance(exc, LingxingClientError) else None

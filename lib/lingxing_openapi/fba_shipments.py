@@ -9,7 +9,7 @@ from math import isfinite
 from typing import Any
 
 from .client import LingxingOpenAPIClient
-from .errors import LingxingClientError, LingxingConfigError, LingxingRequestError
+from .errors import LingxingClientError, LingxingConfigError, LingxingRequestError, safe_erp_error_code
 
 
 LIST = "/erp/sc/data/fba_report/shipmentList"
@@ -38,13 +38,6 @@ def _select(row: dict, names: str) -> dict:
         if value is None or type(value) in (str, int, bool) or (type(value) is float and isfinite(value)):
             selected[key] = value
     return selected
-
-
-def _error_code(error: LingxingClientError) -> int | str | None:
-    code = error.code
-    if type(code) is int or (isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", code)):
-        return code
-    return None
 
 
 def _rows(value: Any) -> list[dict]:
@@ -281,7 +274,7 @@ def query_fba_shipments(client: LingxingOpenAPIClient, args: dict[str, Any]) -> 
     try:
         payload = client.post_json(LIST, body)
     except LingxingClientError as error:
-        raise LingxingRequestError("查询 FBA 货件列表失败", endpoint=LIST, code=_error_code(error)) from error
+        raise LingxingRequestError("查询 FBA 货件列表失败", endpoint=LIST, code=safe_erp_error_code(error.code)) from error
     data = payload.get("data")
     upstream_rows = _rows(data.get("list") if isinstance(data, dict) else None)
     total = payload.get("total")
@@ -293,7 +286,7 @@ def query_fba_shipments(client: LingxingOpenAPIClient, args: dict[str, Any]) -> 
     def warn(shipment: dict, section: str, status: str, error: LingxingClientError | None = None) -> None:
         shipment[section] = None
         notice = {"sid": shipment["sid"], "shipment_id": shipment["shipment_id"], "section": section, "status": status}
-        code = _error_code(error) if error is not None else None
+        code = safe_erp_error_code(error.code) if error is not None else None
         if code is not None:
             notice["code"] = code
         warnings.append(notice)

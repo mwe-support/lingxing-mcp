@@ -2,6 +2,11 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-09: Use Safe Error Codes in FBA Shipment Warnings
+
+- Added/removed tools and role allowlist changes: none. FBA detail warnings reuse the public ERP error code policy: bounded numeric codes and allowlisted local symbolic codes only. Unrecognized codes are omitted without changing the warning status, shipment summary or verified details.
+- Validation: 132 local tests and role-policy checks passed. Sanitized scoped HTTP regression covers supported and unsupported error codes in partially successful shipment results. No production settings or deployment changed.
+
 ## 2026-12-09: Restrict Errors From Shared ERP Catalogs
 
 - Added/removed tools and role allowlist changes: none. Scoped members no longer receive unvalidated upstream error bodies, messages or endpoint URLs, even when authorization is unchanged. Safe codes and numeric retry delays remain available, without changing internal retry handling or the audit ID.

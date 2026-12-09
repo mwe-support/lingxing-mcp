@@ -2,11 +2,11 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
-from lib.lingxing_openapi.auth import AuthMatch
+from lib.lingxing_openapi.auth import AuthMatch, AuthTokenRecord, BearerAuthConfig
 from lib.lingxing_openapi.client import LingxingOpenAPIClient, PagedRows, TokenBundle
 from lib.lingxing_openapi.errors import LingxingConfigError, LingxingRequestError
 from lib.lingxing_openapi.fba_shipments import BOXES, LIST, RECEIPTS, STA_BOXES, STA_DETAIL, query_fba_shipments
-from lib.lingxing_openapi.mcp import LingxingMCPApplication
+from lib.lingxing_openapi.mcp import LingxingMCPApplication, process_http_request
 from lib.lingxing_openapi.services import LingxingOpenAPIService
 
 
@@ -281,6 +281,49 @@ class FbaShipmentTests(unittest.TestCase):
         self.assertEqual(nested["items"]["rows"], [{"quantity_shipped": 2, "quantity_difference": None}])
         self.assertIsNone(nested["sta_detail"])
         self.assertNotIn("private", json.dumps(result))
+
+    def test_scoped_partial_shipment_response_uses_safe_diagnostic_codes(self):
+        app = LingxingMCPApplication(service=LingxingOpenAPIService(client=self.client))
+        auth = BearerAuthConfig(None, None, (AuthTokenRecord(
+            "fixture-operator", "fixture-token", "", "active", "", "", role="operations",
+            lingxing_uid=11, allowed_sids=(1,),
+        ),))
+        for code, expected in (
+            (102, 102), ("429", "429"), ("local_rate_limit_timeout", "local_rate_limit_timeout"),
+            ("opaque_unknown_code_fixture", None), (987654321, None),
+        ):
+            with self.subTest(code=code):
+                self.client.post_json.side_effect = [
+                    {"data": {"list": [LEGACY]}, "total": 1},
+                    LingxingRequestError(
+                        "opaque-message-fixture", code=code,
+                        endpoint="https://example.invalid/report?signature=opaque-url-fixture",
+                        details={"payload": "opaque-detail-fixture"},
+                    ),
+                ]
+                status, response = process_http_request(
+                    app, auth=auth, method="POST", path="/mcp", headers={"Authorization": "Bearer fixture-token"},
+                    body=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "lingxing_fba_shipments",
+                        "arguments": {**ARGS, "sids": [1], "shipment_ids": ["FBA1"], "include": ["items", "boxes"]},
+                    }}).encode(),
+                )
+                self.assertEqual(status, 200)
+                self.assertFalse(response["result"]["isError"])
+                result = response["result"]["structuredContent"]
+                shipment = result["data"][0]
+                self.assertEqual(shipment["quantity_received"], 8)
+                self.assertEqual(shipment["items"]["rows"][0]["msku"], "MSKU-1")
+                self.assertIsNone(shipment["boxes"])
+                warning = result["warnings"][0]
+                self.assertEqual(warning["status"], "unavailable")
+                if expected is None:
+                    self.assertNotIn("code", warning)
+                    self.assertNotIn(str(code), json.dumps(response))
+                else:
+                    self.assertEqual(warning["code"], expected)
+                for marker in ("opaque-message-fixture", "opaque-url-fixture", "opaque-detail-fixture"):
+                    self.assertNotIn(marker, json.dumps(response))
 
     def test_invalid_sta_box_items_and_pallets_are_not_treated_as_empty(self):
         for items, pallets in (({}, []), ([], {}), (None, []), ([], [])):
