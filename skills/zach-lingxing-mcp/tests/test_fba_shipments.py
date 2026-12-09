@@ -355,11 +355,14 @@ class FbaShipmentTests(unittest.TestCase):
                 query_fba_shipments(self.client, {**ARGS, **invalid})
         self.client.post_json.assert_not_called()
 
-    def test_restricted_role_cannot_override_access(self):
-        with patch.dict("os.environ", {"LINGXING_MCP_ROLE_TOOLS": '{"restricted_operations":["lingxing_fba_shipments"]}'}):
+    def test_operations_scope_applies_to_fba_shipments(self):
+        with patch.dict("os.environ", {"LINGXING_MCP_ROLE_TOOLS": '{"operations":["lingxing_fba_shipments"]}'}):
             app = LingxingMCPApplication(service=LingxingOpenAPIService(client=self.client))
-        restricted = AuthMatch("multi", "test", "restricted", "restricted_operations", lingxing_uid=1, allowed_sids=(1,))
-        self.assertNotIn("lingxing_fba_shipments", {tool["name"] for tool in app.list_tools(restricted)})
+        operator = AuthMatch("multi", "test", "operator", "operations", lingxing_uid=1, allowed_sids=(1,))
+        self.assertIn("lingxing_fba_shipments", {tool["name"] for tool in app.list_tools(operator)})
         with self.assertRaises(LingxingConfigError):
-            app.call_tool("lingxing_fba_shipments", ARGS, restricted)
+            app.call_tool("lingxing_fba_shipments", ARGS, operator)
         self.client.post_json.assert_not_called()
+        self.client.post_json.return_value = {"data": {"list": [LEGACY]}, "total": 1}
+        result = app.call_tool("lingxing_fba_shipments", {**ARGS, "sids": [1]}, operator)
+        self.assertEqual(result["data"][0]["sid"], 1)

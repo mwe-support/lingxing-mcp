@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-29 16:07:23",
+  "generated_at": "2026-12-09 11:41:11",
   "source": "LingxingMCPApplication built-in role defaults",
   "tool_count": 114,
   "roles": {
@@ -121,81 +121,6 @@
       "lingxing_smoke_check",
       "lingxing_source_transaction",
       "lingxing_voice_of_buyer"
-    ],
-    "restricted_operations": [
-      "lingxing_ad_accounts",
-      "lingxing_ads_add_sp_keywords",
-      "lingxing_ads_add_sp_negative_keywords",
-      "lingxing_ads_add_sp_negative_targets",
-      "lingxing_ads_archive_sp_negatives",
-      "lingxing_ads_operation_logs",
-      "lingxing_ads_portfolios",
-      "lingxing_ads_sb_ad_groups",
-      "lingxing_ads_sb_campaign_report",
-      "lingxing_ads_sb_campaigns",
-      "lingxing_ads_sb_creative_report",
-      "lingxing_ads_sb_creatives",
-      "lingxing_ads_sb_negative_keywords",
-      "lingxing_ads_sb_negative_targets",
-      "lingxing_ads_sb_purchased_asin_report",
-      "lingxing_ads_sb_targets",
-      "lingxing_ads_sd_ad_groups",
-      "lingxing_ads_sd_campaign_report",
-      "lingxing_ads_sd_campaigns",
-      "lingxing_ads_sd_negative_targets",
-      "lingxing_ads_sd_product_ad_report",
-      "lingxing_ads_sd_product_ads",
-      "lingxing_ads_sd_target_report",
-      "lingxing_ads_sd_targets",
-      "lingxing_ads_sp_ad_groups",
-      "lingxing_ads_sp_campaign_report",
-      "lingxing_ads_sp_campaigns",
-      "lingxing_ads_sp_keyword_report",
-      "lingxing_ads_sp_keywords",
-      "lingxing_ads_sp_negative_targets_or_keywords",
-      "lingxing_ads_sp_product_ad_report",
-      "lingxing_ads_sp_product_ads",
-      "lingxing_ads_sp_search_term_report",
-      "lingxing_ads_sp_target_report",
-      "lingxing_ads_sp_targets",
-      "lingxing_ads_update_sp_ad_group",
-      "lingxing_ads_update_sp_campaign",
-      "lingxing_ads_update_sp_keyword",
-      "lingxing_ads_update_sp_product_ads",
-      "lingxing_ads_update_sp_target",
-      "lingxing_amazon_listing",
-      "lingxing_asin_ads_daily_rollup",
-      "lingxing_asin_product_snapshot",
-      "lingxing_exp_ads_sb_ad_group_report",
-      "lingxing_exp_ads_sb_campaign_placement_report",
-      "lingxing_exp_ads_sb_keyword_placement_report",
-      "lingxing_exp_ads_sb_search_term_report",
-      "lingxing_exp_ads_sb_target_report",
-      "lingxing_exp_ads_sd_ad_group_report",
-      "lingxing_exp_ads_sd_match_target_report",
-      "lingxing_exp_ads_sp_ad_group_report",
-      "lingxing_exp_ads_sp_placement_report",
-      "lingxing_exp_ads_sp_purchased_asin_report",
-      "lingxing_fba_warehouse_detail",
-      "lingxing_health_check",
-      "lingxing_local_product_costs",
-      "lingxing_marketplaces",
-      "lingxing_multi_channel_orders",
-      "lingxing_order_details",
-      "lingxing_order_lists",
-      "lingxing_product_performance",
-      "lingxing_product_search",
-      "lingxing_profit_report_order_list",
-      "lingxing_rate_limit_policy",
-      "lingxing_refund_orders",
-      "lingxing_report_export_create",
-      "lingxing_return_analysis",
-      "lingxing_sales_outbound_orders",
-      "lingxing_seller_lists",
-      "lingxing_shipment_settlement_report",
-      "lingxing_smoke_check",
-      "lingxing_source_transaction",
-      "lingxing_voice_of_buyer"
     ]
   },
   "rate_limit_runtime_settings": {
@@ -224,13 +149,13 @@
       "rate_limit_endpoints": [
         "/basicOpen/baseData/account/list"
       ],
-      "rate_limit_description": "限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。",
+      "rate_limit_description": "限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。",
       "rate_limit_policies": [
         {
           "endpoint": "/basicOpen/baseData/account/list",
           "rate_per_second": 1.0,
           "burst": 1,
-          "source": "default",
+          "source": "conservative",
           "enabled": true,
           "wait_timeout_seconds": 60.0,
           "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
@@ -3544,7 +3469,7 @@
           "endpoint": "/basicOpen/baseData/account/list",
           "rate_per_second": 1.0,
           "burst": 1,
-          "source": "default",
+          "source": "conservative",
           "enabled": true,
           "wait_timeout_seconds": 60.0,
           "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
@@ -3770,7 +3695,9 @@
         "start_date",
         "end_date"
       ],
-      "optional_args": [],
+      "optional_args": [
+        "profile_id"
+      ],
       "endpoint": null,
       "docs_path": null,
       "rate_limit_endpoints": [
@@ -3802,7 +3729,7 @@
           "endpoint": "/basicOpen/baseData/account/list",
           "rate_per_second": 1.0,
           "burst": 1,
-          "source": "default",
+          "source": "conservative",
           "enabled": true,
           "wait_timeout_seconds": 60.0,
           "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
@@ -3903,6 +3830,10 @@
         "properties": {
           "sid": {
             "type": "integer"
+          },
+          "profile_id": {
+            "type": "integer",
+            "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"
           },
           "asin": {
             "type": "string"
@@ -6409,7 +6340,7 @@
       "name": "lingxing_report_export_create",
       "origin": "manual",
       "category": "manual",
-      "description": "创建亚马逊报告导出任务。",
+      "description": "创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。",
       "required_args": [
         "sid",
         "report_type"
@@ -6477,7 +6408,7 @@
       "name": "lingxing_report_export_download",
       "origin": "manual",
       "category": "manual",
-      "description": "下载并解析亚马逊报告导出文件。",
+      "description": "下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。",
       "required_args": [],
       "optional_args": [
         "url",
@@ -6543,7 +6474,7 @@
       "name": "lingxing_report_export_query",
       "origin": "manual",
       "category": "manual",
-      "description": "查询亚马逊报告导出任务结果。",
+      "description": "查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。",
       "required_args": [
         "task_id"
       ],
@@ -6595,7 +6526,7 @@
       "name": "lingxing_report_export_refresh_url",
       "origin": "manual",
       "category": "manual",
-      "description": "续期亚马逊报告下载链接。",
+      "description": "续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。",
       "required_args": [
         "report_document_id"
       ],
@@ -7282,7 +7213,7 @@
           "endpoint": "/basicOpen/baseData/account/list",
           "rate_per_second": 1.0,
           "burst": 1,
-          "source": "default",
+          "source": "conservative",
           "enabled": true,
           "wait_timeout_seconds": 60.0,
           "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"

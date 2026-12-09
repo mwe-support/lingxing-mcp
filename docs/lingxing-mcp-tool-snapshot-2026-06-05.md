@@ -1,6 +1,6 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-11-29 16:07:23
+Generated: 2026-12-09 11:41:11
 Source: LingxingMCPApplication built-in role defaults
 Registered tools: 114
 
@@ -128,87 +128,11 @@ Registered tools: 114
 - `lingxing_source_transaction`
 - `lingxing_voice_of_buyer`
 
-### restricted_operations (73)
-
-- `lingxing_ad_accounts`
-- `lingxing_ads_add_sp_keywords`
-- `lingxing_ads_add_sp_negative_keywords`
-- `lingxing_ads_add_sp_negative_targets`
-- `lingxing_ads_archive_sp_negatives`
-- `lingxing_ads_operation_logs`
-- `lingxing_ads_portfolios`
-- `lingxing_ads_sb_ad_groups`
-- `lingxing_ads_sb_campaign_report`
-- `lingxing_ads_sb_campaigns`
-- `lingxing_ads_sb_creative_report`
-- `lingxing_ads_sb_creatives`
-- `lingxing_ads_sb_negative_keywords`
-- `lingxing_ads_sb_negative_targets`
-- `lingxing_ads_sb_purchased_asin_report`
-- `lingxing_ads_sb_targets`
-- `lingxing_ads_sd_ad_groups`
-- `lingxing_ads_sd_campaign_report`
-- `lingxing_ads_sd_campaigns`
-- `lingxing_ads_sd_negative_targets`
-- `lingxing_ads_sd_product_ad_report`
-- `lingxing_ads_sd_product_ads`
-- `lingxing_ads_sd_target_report`
-- `lingxing_ads_sd_targets`
-- `lingxing_ads_sp_ad_groups`
-- `lingxing_ads_sp_campaign_report`
-- `lingxing_ads_sp_campaigns`
-- `lingxing_ads_sp_keyword_report`
-- `lingxing_ads_sp_keywords`
-- `lingxing_ads_sp_negative_targets_or_keywords`
-- `lingxing_ads_sp_product_ad_report`
-- `lingxing_ads_sp_product_ads`
-- `lingxing_ads_sp_search_term_report`
-- `lingxing_ads_sp_target_report`
-- `lingxing_ads_sp_targets`
-- `lingxing_ads_update_sp_ad_group`
-- `lingxing_ads_update_sp_campaign`
-- `lingxing_ads_update_sp_keyword`
-- `lingxing_ads_update_sp_product_ads`
-- `lingxing_ads_update_sp_target`
-- `lingxing_amazon_listing`
-- `lingxing_asin_ads_daily_rollup`
-- `lingxing_asin_product_snapshot`
-- `lingxing_exp_ads_sb_ad_group_report`
-- `lingxing_exp_ads_sb_campaign_placement_report`
-- `lingxing_exp_ads_sb_keyword_placement_report`
-- `lingxing_exp_ads_sb_search_term_report`
-- `lingxing_exp_ads_sb_target_report`
-- `lingxing_exp_ads_sd_ad_group_report`
-- `lingxing_exp_ads_sd_match_target_report`
-- `lingxing_exp_ads_sp_ad_group_report`
-- `lingxing_exp_ads_sp_placement_report`
-- `lingxing_exp_ads_sp_purchased_asin_report`
-- `lingxing_fba_warehouse_detail`
-- `lingxing_health_check`
-- `lingxing_local_product_costs`
-- `lingxing_marketplaces`
-- `lingxing_multi_channel_orders`
-- `lingxing_order_details`
-- `lingxing_order_lists`
-- `lingxing_product_performance`
-- `lingxing_product_search`
-- `lingxing_profit_report_order_list`
-- `lingxing_rate_limit_policy`
-- `lingxing_refund_orders`
-- `lingxing_report_export_create`
-- `lingxing_return_analysis`
-- `lingxing_sales_outbound_orders`
-- `lingxing_seller_lists`
-- `lingxing_shipment_settlement_report`
-- `lingxing_smoke_check`
-- `lingxing_source_transaction`
-- `lingxing_voice_of_buyer`
-
 ## Tool Index
 
 | # | Tool | Origin | Category | Required args | Optional args | Endpoint | Rate limit | Description |
 |---:|---|---|---|---|---|---|---|---|
-| 1 | `lingxing_ad_accounts` | `manual` | `manual` | None | type, sid, profile_id, country_code, status | `Manual` | 限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询广告账号列表，可按 sid / profile_id / 国家 / 状态过滤。 |
+| 1 | `lingxing_ad_accounts` | `manual` | `manual` | None | type, sid, profile_id, country_code, status | `Manual` | 限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询广告账号列表，可按 sid / profile_id / 国家 / 状态过滤。 |
 | 2 | `lingxing_ads_add_sp_keywords` | `manual` | `manual` | keywords | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/spTarget/addKeywords，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 添加 SP 关键词，单次最多 1000 个；默认 dry_run，不确认不执行。 |
 | 3 | `lingxing_ads_add_sp_negative_keywords` | `manual` | `manual` | negative_keywords | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/spTarget/addNegativeKeywords，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 添加 SP 否定关键词，支持活动层级和广告组层级；默认 dry_run，不确认不执行。 |
 | 4 | `lingxing_ads_add_sp_negative_targets` | `manual` | `manual` | asins | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/spTarget/addNegativeTargets，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 添加 SP 否定 ASIN；按当前官方参数表传 campaignId 和 adGroupId；默认 dry_run，不确认不执行。 |
@@ -265,7 +189,7 @@ Registered tools: 114
 | 55 | `lingxing_asin_ads_daily_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | attribution_policy | `Manual` | 限流：聚合工具，涉及 6 个 endpoint；最严格为 /basicOpen/baseData/account/list 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 ASIN 汇总每日广告指标，采用 balanced 归因。 |
 | 56 | `lingxing_asin_daily_lists` | `manual` | `manual` | sid, event_date, metric_type | asin_type | `Manual` | 限流：endpoint /erp/sc/data/sales_report/asinDailyLists，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺、日期和指标类型拉取 AsinDailyLists。 |
 | 57 | `lingxing_asin_product_snapshot` | `manual` | `manual` | sid, asins | start_date, end_date | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /basicOpen/openapi/storage/fbaWarehouseDetail 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按店铺 sid 查询 1 到 50 个 ASIN 的产品快照，返回产品名、采购成本、前台售价、FBA 实时库存、产品表现销量 volume 和产品链接。单个 ASIN 也使用 asins 数组传入，例如 ["B0..."]；超过 50 个时客户端 Agent 应自行按 50 个一批拆分并串行调用。 |
-| 58 | `lingxing_asin_weekly_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | None | `Manual` | 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/sales_report/sales 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按周汇总 ASIN 的总销量、广告指标和促销标签。 |
+| 58 | `lingxing_asin_weekly_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | profile_id | `Manual` | 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/sales_report/sales 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按周汇总 ASIN 的总销量、广告指标和促销标签。 |
 | 59 | `lingxing_exp_ads_aba_report` | `endpoint_spec` | `ad_report` | country, data_start_time | None | `/pb/openapi/newad/abaReport` | 限流：endpoint /pb/openapi/newad/abaReport，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：ABA 搜索词周报下载信息。 |
 | 60 | `lingxing_exp_ads_sb_ad_group_report` | `endpoint_spec` | `ad_report` | sid, report_date | profile_id | `/pb/openapi/newad/hsaAdGroupReports` | 限流：endpoint /pb/openapi/newad/hsaAdGroupReports，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：SB 广告组日报。 |
 | 61 | `lingxing_exp_ads_sb_campaign_placement_report` | `endpoint_spec` | `ad_report` | sid, report_date | profile_id | `/pb/openapi/newad/hsaCampaignPlacementReports` | 限流：endpoint /pb/openapi/newad/hsaCampaignPlacementReports，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 实验层：SB 广告位日报。 |
@@ -305,10 +229,10 @@ Registered tools: 114
 | 95 | `lingxing_refund_orders` | `endpoint_spec` | `source` | sid, start_date, end_date | date_type | `/erp/sc/data/mws_report/refundOrders` | 限流：endpoint /erp/sc/data/mws_report/refundOrders，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询 FBA customer returns 报表，返回 FBA 退货订单源表原始数据。 |
 | 96 | `lingxing_replenishment_asin_info` | `endpoint_spec` | `replenishment_info` | sid, asin | mode | `/erp/sc/routing/fbaSug/asin/getInfo` | 限流：endpoint /erp/sc/routing/fbaSug/asin/getInfo，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议 ASIN 明细。 |
 | 97 | `lingxing_replenishment_summary` | `endpoint_spec` | `replenishment_summary` | sid | asin, mode | `/erp/sc/routing/restocking/analysis/getSummaryList` | 限流：endpoint /erp/sc/routing/restocking/analysis/getSummaryList，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议列表。 |
-| 98 | `lingxing_report_export_create` | `manual` | `manual` | sid, report_type | data_start_time, data_end_time, marketplace_ids, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/create/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 创建亚马逊报告导出任务。 |
-| 99 | `lingxing_report_export_download` | `manual` | `manual` | None | url, sid, task_id, report_document_id, region, seller_id | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /basicOpen/report/query/reportExportTask 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 下载并解析亚马逊报告导出文件。 |
-| 100 | `lingxing_report_export_query` | `manual` | `manual` | task_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/query/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊报告导出任务结果。 |
-| 101 | `lingxing_report_export_refresh_url` | `manual` | `manual` | report_document_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/amazonReportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 续期亚马逊报告下载链接。 |
+| 98 | `lingxing_report_export_create` | `manual` | `manual` | sid, report_type | data_start_time, data_end_time, marketplace_ids, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/create/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。 |
+| 99 | `lingxing_report_export_download` | `manual` | `manual` | None | url, sid, task_id, report_document_id, region, seller_id | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /basicOpen/report/query/reportExportTask 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。 |
+| 100 | `lingxing_report_export_query` | `manual` | `manual` | task_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/query/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。 |
+| 101 | `lingxing_report_export_refresh_url` | `manual` | `manual` | report_document_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/amazonReportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。 |
 | 102 | `lingxing_resolve_daily_promotions` | `manual` | `manual` | sid, target_date | lookback_days | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /basicOpen/promotion/listingList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 输入 sid + target_date，汇总 listing 和各促销详情，输出 ASIN 当天命中的统一促销标签。 |
 | 103 | `lingxing_return_analysis` | `endpoint_spec` | `source` | startDate, endDate, asinType, dateType | mids, principalUid, searchField, searchValue, sortField, sortType, storeId | `/basicOpen/salesAnalysis/returnOrder/analysisLists` | 限流：endpoint /basicOpen/salesAnalysis/returnOrder/analysisLists，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询退货分析，按 MSKU / ASIN / 父 ASIN / SKU / SPU 等维度统计退货数量、退货件数、退货率和退货原因相关指标。 |
 | 104 | `lingxing_sales_outbound_orders` | `manual` | `manual` | start_date, end_date | sids, amazon_seller_ids, time_type, status, logistics_status, platform_order_numbers, system_order_numbers, outbound_order_numbers, response_mode, preview_limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 通过领星 OpenAPI 查询 ERP 销售出库单。可传 sids 或 amazon_seller_ids 定向查询；两者都不传时省略官方 sid_arr，一次 MCP 调用查询全部店铺，并按官方每页 200 条限制合并全部分页。默认 time_type=stock_delivered_at，按库存流水出库时间筛选。默认只返回摘要预览；生成 Excel 时由本地导出器使用 response_mode=full，避免把全量 JSON 放入模型上下文。 |
@@ -333,7 +257,7 @@ Registered tools: 114
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/baseData/account/list
-- Rate limit: 限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。
+- Rate limit: 限流：endpoint /basicOpen/baseData/account/list，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。
 - Required args: None
 - Optional args: type, sid, profile_id, country_code, status
 - Input schema:
@@ -2990,7 +2914,7 @@ Registered tools: 114
 - Rate-limit endpoints: /erp/sc/data/sales_report/sales, /basicOpen/baseData/account/list, /pb/openapi/newad/hsaProductAds, /pb/openapi/newad/spProductAdReports, /pb/openapi/newad/sdProductAdReports, /pb/openapi/newad/hsaPurchasedAsinReports, /pb/openapi/newad/listHsaProductAdReport, /basicOpen/promotion/listingList, /basicOpen/promotionalActivities/secKill/list, /basicOpen/promotionalActivities/manage/list, /basicOpen/promotionalActivities/vipDiscount/list, /basicOpen/promotionalActivities/coupon/list
 - Rate limit: 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/sales_report/sales 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。
 - Required args: sid, asin, start_date, end_date
-- Optional args: None
+- Optional args: profile_id
 - Input schema:
 
 ```json
@@ -2999,6 +2923,10 @@ Registered tools: 114
   "properties": {
     "sid": {
       "type": "integer"
+    },
+    "profile_id": {
+      "type": "integer",
+      "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"
     },
     "asin": {
       "type": "string"
@@ -4785,7 +4713,7 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 创建亚马逊报告导出任务。
+- Description: 创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/report/create/reportExportTask
@@ -4835,7 +4763,7 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 下载并解析亚马逊报告导出文件。
+- Description: 下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/report/query/reportExportTask, /basicOpen/report/amazonReportExportTask
@@ -4875,7 +4803,7 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 查询亚马逊报告导出任务结果。
+- Description: 查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/report/query/reportExportTask
@@ -4912,7 +4840,7 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 续期亚马逊报告下载链接。
+- Description: 续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/report/amazonReportExportTask

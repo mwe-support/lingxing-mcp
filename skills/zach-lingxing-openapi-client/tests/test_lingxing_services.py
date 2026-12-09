@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -11,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from lib.lingxing_openapi.client import PagedRows  # noqa: E402
 from lib.lingxing_openapi.ad_management import AdManagementRequest  # noqa: E402
+from lib.lingxing_openapi.errors import LingxingConfigError  # noqa: E402
 from lib.lingxing_openapi.services import LingxingOpenAPIService  # noqa: E402
 
 
@@ -696,6 +698,44 @@ class LingxingServiceTests(unittest.TestCase):
         self.assertTrue(result["data"]["source_manage_inventory_ok"])
         body = next(body for path, body, _ in self.service.client.post_calls if path == "/erp/sc/data/mws_report/allOrders")
         self.assertEqual((body["start_date"], body["end_date"]), ("2026-03-20", "2026-03-21"))
+
+    def test_smoke_check_does_not_fall_back_to_another_store(self) -> None:
+        with self.assertRaisesRegex(LingxingConfigError, "已停止烟测"):
+            self.service.smoke_check(sid=99, site_date="2026-03-20")
+        self.assertEqual(self.service.client.post_calls, [])
+
+    def test_smoke_check_keeps_store_checks_when_ad_profile_is_no_longer_authorized(self) -> None:
+        def reject_profile(profile):
+            self.assertEqual(profile, 321)
+            raise LingxingConfigError("Profile expired")
+
+        result = self.service.smoke_check(sid=101, site_date="2026-03-20", allowed_profile_ids={321},
+                                          check_ad_profile=reject_profile)
+        self.assertTrue(result["data"]["store_sales_ok"])
+        self.assertTrue(result["data"]["orderlists_ok"])
+        self.assertFalse(result["data"]["sp_product_ad_report_ok"])
+        self.assertEqual(result["data"]["sample_counts"]["ad_accounts"], 0)
+
+    def test_fba_stock_limits_seller_rows_to_the_requested_store(self) -> None:
+        safe = {"sid": "101", "seller_id": "A1SELLER", "child_data": [{"sid": 101}]}
+        response = PagedRows(
+            rows=[safe, {"sid": 202, "seller_id": "A1SELLER"}, {"seller_id": "A1SELLER"},
+                  {"sid": 101, "child_data": [{"sid": 202}]},
+                  {"sid": 101, "child_data": [{"sid": 101, "child_data": [{"stock": 7}]}]}],
+            page_count=1,
+            total=5,
+        )
+        for tool in ("lingxing_fba_stock_aggregate", "lingxing_fba_stock_detail"):
+            with self.subTest(tool=tool), patch.object(self.service.client, "paged_post_detailed", return_value=response) as post:
+                result = self.service.run_endpoint_spec(tool, {"sid": 101, "start_month": "2026-11", "end_month": "2026-11"})
+                self.assertEqual(post.call_args.args[1]["seller_id"], ["A1SELLER"])
+                self.assertEqual(result["data"], [safe])
+                self.assertTrue(result["warnings"])
+
+    def test_weekly_rollup_forwards_the_verified_profile(self) -> None:
+        with patch.object(self.service, "asin_ads_daily_rollup", return_value={"data": []}) as ads:
+            self.service.asin_weekly_rollup(101, "B0TARGET", "2026-03-20", "2026-03-20", profile_id=1234)
+        ads.assert_called_once_with(101, "B0TARGET", "2026-03-20", "2026-03-20", profile_id=1234)
 
 
 if __name__ == "__main__":

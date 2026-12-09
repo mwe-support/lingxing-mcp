@@ -1,0 +1,384 @@
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from lib.lingxing_openapi.auth import AuthMatch  # noqa: E402
+from lib.lingxing_openapi.audit import MCPAuditLogger  # noqa: E402
+from lib.lingxing_openapi.client import LingxingOpenAPIClient, rate_limit_rule_for_endpoint  # noqa: E402
+from lib.lingxing_openapi.erp_scope import ACCOUNT_LIST, SELLER_LIST, ERPScopeRefresh  # noqa: E402
+from lib.lingxing_openapi.errors import LingxingConfigError, LingxingTransportError  # noqa: E402
+from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server  # noqa: E402
+
+
+class ERPScopeFixture:
+    def __init__(self) -> None:
+        self.client = self
+        self.accounts = [
+            {"uid": 11, "status": 1, "seller": "First Shop, Second Shop"},
+            {"uid": 22, "status": "1", "seller": "First Shop; Second Shop"},
+        ]
+        self.sellers = [{"sid": 101, "name": "First Shop"}, {"sid": 102, "name": "Second Shop"}]
+        self.ads = [{"sid": 101, "profile_id": 901, "status": 1}, {"sid": 102, "profile_id": 902, "status": 1}]
+        self.calls: list[int] = []
+        self.metadata_calls: list[str] = []
+        self.account_error = False
+        self.ad_error = False
+
+    def get_json(self, path: str) -> dict:
+        self.metadata_calls.append(path)
+        if path == ACCOUNT_LIST:
+            if self.account_error:
+                raise RuntimeError("sensitive upstream error")
+            return {"data": self.accounts, "total": 0}
+        if path == SELLER_LIST:
+            return {"data": self.sellers, "total": len(self.sellers)}
+        raise AssertionError(path)
+
+    def ad_accounts(self, **kwargs) -> dict:
+        self.metadata_calls.append("ads")
+        if self.ad_error:
+            raise RuntimeError("sensitive ads error")
+        return {"ok": True, "data": self.ads}
+
+    def ad_accounts_for_scope(self) -> list[dict]:
+        return self.ad_accounts()["data"]
+
+    def seller_lists(self, **kwargs) -> dict:
+        return {"data": self.sellers}
+
+    def orders(self, sid, *args, **kwargs) -> dict:
+        self.calls.append(sid)
+        return {"data": [{"sid": sid}]}
+
+    store_sales = orders
+
+
+class ERPScopeTests(unittest.TestCase):
+    def test_background_refresh_rejects_revoked_store_for_both_roles_without_reconnect(self) -> None:
+        fixture = ERPScopeFixture()
+        app = LingxingMCPApplication(service=fixture)
+        campaign_handler = Mock(return_value={"data": []})
+        app.tools["lingxing_ads_sp_campaigns"].handler = campaign_handler
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            "os.environ", {
+                "LINGXING_MCP_ERP_SCOPE_REFRESH_SECONDS": "1",
+                "LINGXING_MCP_ERP_AD_ACCOUNTS_REFRESH_SECONDS": "10",
+                "LINGXING_MCP_ERP_SCOPE_MAX_AGE_SECONDS": "15",
+            },
+        ):
+            path = Path(tmp) / "tokens.json"
+            members = [("operator", "operations", 11), ("accountant", "finance", 22)]
+            path.write_text(json.dumps({"version": 1, "tokens": [
+                {
+                    "id": member, "token": f"test-{member}", "role": role, "lingxing_uid": uid,
+                    "allowed_sids": [101, 102, 999], "allowed_profile_ids": [999],
+                }
+                for member, role, uid in members
+            ]}), encoding="utf-8")
+            with create_http_server(
+                "127.0.0.1", 0, tokens_file=str(path), app=app,
+                audit_logger=MCPAuditLogger(stream=io.StringIO()),
+            ) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+
+                def rpc(member, method, params=None):
+                    connection.request("POST", "/mcp", json.dumps({
+                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params or {},
+                    }), {"Authorization": f"Bearer test-{member}", "Content-Type": "application/json"})
+                    resp = connection.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read())["result"]
+
+                def wait_for_stores(member, expected):
+                    until = time.monotonic() + 4
+                    while time.monotonic() < until:
+                        result = rpc(member, "tools/call", {"name": "lingxing_seller_lists"})
+                        if not result["isError"] and [row["sid"] for row in result["structuredContent"]["data"]] == expected:
+                            return
+                        time.sleep(.05)
+                    self.fail(f"Scope was not refreshed: {member}, {expected}")
+
+                def tool_call(member, tool, sid):
+                    return rpc(member, "tools/call", {"name": tool, "arguments": {
+                        "sid": sid, "start_date": "2026-12-08", "end_date": "2026-12-08",
+                    }})
+
+                try:
+                    cases = [("operator", "lingxing_order_lists"), ("accountant", "lingxing_store_sales")]
+                    for member, tool in cases:
+                        wait_for_stores(member, [101, 102])
+                        self.assertFalse(tool_call(member, tool, 101)["isError"])
+                        self.assertTrue(tool_call(member, tool, 999)["isError"])
+                    until = time.monotonic() + 2
+                    while time.monotonic() < until:
+                        if not tool_call("operator", "lingxing_ads_sp_campaigns", 101)["isError"]:
+                            break
+                        time.sleep(.05)
+                    else:
+                        self.fail("Initial Profile mapping was not ready")
+                    self.assertEqual(campaign_handler.call_args.args[0]["profile_id"], 901)
+                    self.assertCountEqual(fixture.metadata_calls[:3], [ACCOUNT_LIST, SELLER_LIST, "ads"])
+
+                    fixture.accounts = [{**row, "seller": "Second Shop"} for row in fixture.accounts]
+                    for member, tool in cases:
+                        wait_for_stores(member, [102])
+                        before = len(fixture.calls)
+                        result = tool_call(member, tool, 101)
+                        self.assertTrue(result["isError"])
+                        self.assertIn("101", result["structuredContent"]["error"]["message"])
+                        self.assertEqual(len(fixture.calls), before)
+                        self.assertFalse(tool_call(member, tool, 102)["isError"])
+                    calls = campaign_handler.call_count
+                    denied_profile = rpc("operator", "tools/call", {"name": "lingxing_ad_accounts",
+                                                                   "arguments": {"profile_id": 901}})
+                    self.assertTrue(denied_profile["isError"])
+                    self.assertTrue(tool_call("operator", "lingxing_ads_sp_campaigns", 101)["isError"])
+                    self.assertEqual(campaign_handler.call_count, calls)
+                    self.assertFalse(tool_call("operator", "lingxing_ads_sp_campaigns", 102)["isError"])
+                    self.assertEqual(campaign_handler.call_args.args[0]["profile_id"], 902)
+                    self.assertEqual(fixture.metadata_calls.count("ads"), 1)
+                finally:
+                    connection.close()
+                    server.shutdown()
+                    thread.join(timeout=4)
+
+    def test_latest_scope_denies_ambiguous_stores_disabled_accounts_and_stale_snapshot(self) -> None:
+        fixture = ERPScopeFixture()
+        clock = [0.]
+        sync = ERPScopeRefresh(fixture, {11, 22}, interval=2, ads_interval=3, max_age=5, clock=lambda: clock[0])
+        operator = AuthMatch("multi", "operator", "", "operations", 11, (999,), (999,))
+        accountant = AuthMatch("multi", "accountant", "", "finance", 22)
+        with self.assertRaisesRegex(LingxingConfigError, "尚未刷新"):
+            sync.resolve(operator)
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        self.assertEqual(sync.resolve(operator).allowed_sids, (101, 102))
+        self.assertEqual(sync.resolve(operator).allowed_profile_ids, (901, 902))
+        app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        for member, tool in ((operator, "lingxing_order_lists"), (accountant, "lingxing_store_sales")):
+            self.assertTrue(app.list_tools(member))
+            app.call_tool(tool, {"sid": 101, "start_date": "2026-12-08", "end_date": "2026-12-08"}, member)
+        self.assertEqual(fixture.metadata_calls, [ACCOUNT_LIST, SELLER_LIST, "ads"])
+        fixture.sellers.append({"sid": 103, "name": "first shop"})
+        fixture.accounts[1]["status"] = 0
+        fixture.ad_error = True
+        clock[0] = 1.
+        self.assertTrue(sync.refresh())
+        self.assertEqual(sync.resolve(operator).profile_store_pairs, ((102, 902),))
+        with self.assertLogs("lib.lingxing_openapi.erp_scope", level="WARNING"):
+            self.assertFalse(sync.refresh_profiles())
+        self.assertEqual(sync.resolve(operator).allowed_sids, (102,))
+        self.assertEqual(sync.resolve(operator).allowed_profile_ids, ())
+        with self.assertRaisesRegex(LingxingConfigError, "ERP 账号已停用"):
+            sync.resolve(accountant)
+        self.assertEqual(app.list_tools(accountant), [])
+        fixture.account_error = True
+        clock[0] = 4.
+        with self.assertLogs("lib.lingxing_openapi.erp_scope", level="WARNING") as logs:
+            self.assertFalse(sync.refresh())
+        self.assertNotIn("sensitive", logs.output[0])
+        self.assertEqual(sync.resolve(operator).allowed_sids, (102,))
+        clock[0] = 6.
+        with self.assertRaisesRegex(LingxingConfigError, "已过期"):
+            sync.resolve(operator)
+        self.assertEqual(app.list_tools(operator), [])
+
+    def test_read_result_is_discarded_if_scope_shrinks_during_call(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11})
+        app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        match = AuthMatch("multi", "operator", "", "operations", 11)
+        self.assertTrue(sync.refresh())
+
+        def revoke_during_call(_):
+            fixture.accounts[0]["seller"] = "Second Shop"
+            self.assertTrue(sync.refresh())
+            return {"data": [{"sid": 101}]}
+
+        app.tools["lingxing_order_lists"].handler = revoke_during_call
+        with self.assertRaisesRegex(LingxingConfigError, "权限在调用期间收窄"):
+            app.call_tool("lingxing_order_lists", {"sid": 101}, match)
+
+    def test_refresh_failure_backs_off_without_increasing_snapshot_lifetime(self) -> None:
+        for base in (300, 600):
+            with self.subTest(interval=base):
+                clock = [0.]
+                attempts = []
+                sync = ERPScopeRefresh(ERPScopeFixture(), {11}, clock=lambda: clock[0])
+                waits = [base, max(base, 1200), 900, base]
+
+                def refresh(*, raise_on_failure):
+                    self.assertTrue(raise_on_failure)
+                    attempts.append(clock[0])
+                    if len(attempts) == 2:
+                        clock[0] += base + 120
+                        raise LingxingTransportError("fixture", code=429, details={"retry_after_seconds": 1200})
+                    if len(attempts) == 3:
+                        raise TimeoutError
+                    return True
+
+                def wait(delay):
+                    self.assertEqual(delay, waits.pop(0))
+                    clock[0] += delay
+
+                with patch.object(sync, "_stop") as stop:
+                    stop.is_set.side_effect = lambda: not waits
+                    stop.wait.side_effect = wait
+                    sync._run(refresh, base)
+                self.assertEqual(attempts, [0, base, 2 * base + 1320, 2 * base + 2220])
+
+    def test_blocked_ad_refresh_does_not_delay_store_revocation(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11}, interval=.03, ads_interval=.25, max_age=1)
+        match = AuthMatch("multi", "operator", "", "operations", 11)
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        self.assertEqual(sync.resolve(match).allowed_profile_ids, (901, 902))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_ad():
+            entered.set()
+            if not release.wait(4):
+                raise TimeoutError
+            return fixture.ads
+
+        fixture.ad_accounts_for_scope = slow_ad
+        sync.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            fixture.accounts[0]["seller"] = "Second Shop"
+            deadline = time.monotonic() + .5
+            while sync.resolve(match).allowed_sids != (102,) and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertEqual(sync.resolve(match).allowed_sids, (102,))
+            self.assertEqual(sync.resolve(match).allowed_profile_ids, (902,))
+            self.assertFalse(release.is_set())
+        finally:
+            sync.stop()
+            release.set()
+            for worker in sync._workers:
+                worker.join(timeout=4)
+
+    def test_revoked_or_expired_scope_stops_post_after_rate_limit_wait(self) -> None:
+        for failure in ("revoked", "expired"):
+            with self.subTest(failure=failure):
+                fixture = ERPScopeFixture()
+                clock = [0.]
+                sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
+                self.assertTrue(sync.refresh())
+                self.assertTrue(sync.refresh_profiles())
+                app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+                member = AuthMatch("multi", "operator", "", "operations", 11)
+                client = LingxingOpenAPIClient(app_id="dummy", app_secret="dummy")
+                app.tools["lingxing_ads_update_sp_campaign"].handler = lambda args: client.post_json("/fixture", args)
+
+                def finish_wait(_):
+                    if failure == "expired":
+                        clock[0] = 900.
+                    else:
+                        fixture.accounts[0]["seller"] = "Second Shop"
+                        self.assertTrue(sync.refresh())
+
+                with patch.object(client, "_apply_rate_limit", side_effect=finish_wait) as limiter, patch.object(
+                    client, "_build_public_query", return_value={"access_token": "fixture"},
+                ), patch("lib.lingxing_openapi.client.urllib.request.urlopen") as transport:
+                    with self.assertRaises(LingxingConfigError) as cm:
+                        app.call_tool("lingxing_ads_update_sp_campaign", {"sid": 101, "profile_id": 901}, member)
+                    self.assertEqual(cm.exception.code, "erp_scope_changed" if failure == "revoked" else "erp_scope_unavailable")
+                    limiter.assert_called_once()
+                    transport.assert_not_called()
+
+    def test_store_refresh_does_not_extend_the_ad_catalog_lifetime(self) -> None:
+        clock = [0.]
+        sync = ERPScopeRefresh(ERPScopeFixture(), {11}, interval=2, ads_interval=3, max_age=5, clock=lambda: clock[0])
+        match = AuthMatch("multi", "operator", "", "operations", 11)
+        self.assertTrue(sync.refresh_profiles())
+        clock[0] = 4.
+        self.assertTrue(sync.refresh())
+        self.assertEqual(sync.resolve(match).profile_store_pairs, ((101, 901), (102, 902)))
+        clock[0] = 5.
+        self.assertEqual(sync.resolve(match).allowed_sids, (101, 102))
+        self.assertEqual(sync.resolve(match).profile_store_pairs, ())
+
+    def test_weekly_override_uses_snapshot_and_rejects_expired_profiles(self) -> None:
+        fixture = ERPScopeFixture()
+        clock = [0.]
+        sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
+        member = AuthMatch("multi", "operator", "", "operations", 11)
+        with patch.dict("os.environ", {"LINGXING_MCP_ROLE_TOOLS": '{"operations":["lingxing_asin_weekly_rollup"]}'}):
+            app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        fixture.asin_weekly_rollup = Mock(return_value={"data": []})
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        args = {"sid": 101, "asin": "fixture", "start_date": "2026-12-08", "end_date": "2026-12-08"}
+        app.call_tool("lingxing_asin_weekly_rollup", args, member)
+        self.assertEqual(fixture.asin_weekly_rollup.call_args.kwargs["profile_id"], 901)
+        with self.assertRaisesRegex(LingxingConfigError, "不属于指定店铺"):
+            app.call_tool("lingxing_asin_weekly_rollup", {**args, "profile_id": 902}, member)
+        clock[0] = 899.
+        self.assertTrue(sync.refresh())
+        clock[0] = 900.
+        with self.assertRaisesRegex(LingxingConfigError, "无法唯一确定"):
+            app.call_tool("lingxing_asin_weekly_rollup", args, member)
+        self.assertEqual(fixture.asin_weekly_rollup.call_count, 1)
+        self.assertEqual(fixture.metadata_calls.count("ads"), 1)
+
+    def test_ad_catalog_refresh_can_revoke_profile_without_revoking_store(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11})
+        member = AuthMatch("multi", "operator", "", "operations", 11)
+        app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        handler = Mock(return_value={"data": []})
+        app.tools["lingxing_ads_sp_campaigns"].handler = handler
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        app.call_tool("lingxing_ads_sp_campaigns", {"sid": 101}, member)
+        fixture.ads = [{**fixture.ads[0], "sid": 103, "status": -1.0}, *fixture.ads]
+        self.assertTrue(sync.refresh_profiles())
+        self.assertEqual(sync.resolve(member).allowed_sids, (101, 102))
+        with self.assertRaisesRegex(LingxingConfigError, "无权访问广告 Profile ID"):
+            app.call_tool("lingxing_ads_sp_campaigns", {"sid": 101, "profile_id": 901}, member)
+        self.assertEqual(handler.call_count, 1)
+
+    def test_ad_scope_rejects_duplicate_identity_and_late_publication(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11})
+        member = AuthMatch("multi", "operator", "", "operations", 11)
+        self.assertTrue(sync.refresh())
+        self.assertTrue(sync.refresh_profiles())
+        original = fixture.ads[:]
+        for status in (1, -1):
+            with self.subTest(status=status), self.assertLogs("lib.lingxing_openapi.erp_scope", level="WARNING"):
+                record = {**original[0], "status": status}
+                fixture.ads = [record, original[1], {**record, "sid": "0101", "profile_id": "0901", "name": "renamed"}]
+                self.assertFalse(sync.refresh_profiles())
+                self.assertEqual(sync.resolve(member).allowed_profile_ids, ())
+        fixture.ads = original
+        with patch("lib.lingxing_openapi.client.time.monotonic", side_effect=[10, 71]), self.assertLogs(
+            "lib.lingxing_openapi.erp_scope", level="WARNING",
+        ):
+            self.assertFalse(sync.refresh_profiles())
+        self.assertEqual(sync.resolve(member).allowed_sids, (101, 102))
+        self.assertEqual(sync.resolve(member).allowed_profile_ids, ())
+
+    def test_sync_endpoints_use_conservative_shared_bucket(self) -> None:
+        with patch.dict("os.environ", {"LINGXING_OPENAPI_RATE_LIMIT_OVERRIDES": "", "LINGXING_OPENAPI_RATE_LIMIT_DEFAULT_RPS": "20"}):
+            for endpoint in (ACCOUNT_LIST, SELLER_LIST, "/basicOpen/baseData/account/list"):
+                rule = rate_limit_rule_for_endpoint(endpoint)
+                self.assertEqual((rule.rate_per_second, rule.burst), (1.0, 1))

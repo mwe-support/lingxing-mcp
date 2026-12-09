@@ -7,13 +7,14 @@ import os
 import re
 import time
 import unicodedata
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .ad_management import AD_OPERATION_LOGS_ENDPOINT, AdManagementRequest
-from .client import DEFAULT_TOKEN_CACHE, LingxingOpenAPIClient, DownloadedFile, PagedRows, extract_path_value
+from .client import DEFAULT_TOKEN_CACHE, LingxingOpenAPIClient, DownloadedFile, PagedRows, extract_path_value, openapi_request_guard
 from .endpoint_specs import ENDPOINT_SPECS_BY_NAME, EndpointSpec
 from .errors import LingxingClientError, LingxingConfigError
 from .multi_channel_orders import MultiChannelOrderQuery, query_multi_channel_orders
@@ -1957,6 +1958,14 @@ class LingxingOpenAPIService:
             extra_meta={"account_type": account_type},
         )
 
+    def ad_accounts_for_scope(self) -> list[dict[str, Any]]:
+        return self.client.paged_post_detailed(
+            "/basicOpen/baseData/account/list",
+            {"type": "seller"},
+            page_size=200,
+            strict_offset_max_pages=20,
+        ).rows
+
     def ads_management_apply(self, request: AdManagementRequest) -> dict[str, Any]:
         if type(request.dry_run) is not bool or type(request.confirm) is not bool:
             raise LingxingConfigError("dry_run 和 confirm 必须为 JSON 布尔值")
@@ -2285,12 +2294,20 @@ class LingxingOpenAPIService:
             data_path=spec.data_path,
             total_path=spec.total_path,
         )
+        def belongs_to_store(row: Any) -> bool:
+            if not isinstance(row, dict) or str(row.get("sid")) != str(sid):
+                return False
+            children = row.get("child_data")
+            return children is None or (isinstance(children, list) and all(belongs_to_store(child) for child in children))
+
+        rows = [row for row in page.rows if belongs_to_store(row)]
         return self._result(
-            data=page.rows,
+            data=rows,
             endpoint=spec.endpoint,
             page_count=page.page_count,
             sid=sid,
             date_range=f"{body['start_date']}~{body['end_date']}",
+            warnings=["已排除非请求店铺或无法确认店铺的库存记录。"] if len(rows) != len(page.rows) else None,
             extra_meta={"docs_path": spec.docs_path, "seller_id": context["seller_id"]},
         )
 
@@ -2531,10 +2548,12 @@ class LingxingOpenAPIService:
         start_date: str,
         end_date: str,
         attribution_policy: str = "balanced",
+        *,
+        profile_id: int | None = None,
     ) -> dict[str, Any]:
         if attribution_policy != "balanced":
             raise LingxingConfigError("当前仅支持 attribution_policy=balanced")
-        profile_id = self._resolve_profile_id(sid)
+        profile_id = self._resolve_profile_id(sid, profile_id=profile_id)
         sb_creatives = self.run_endpoint_spec("lingxing_ads_sb_creatives", {"sid": sid, "profile_id": profile_id})["data"]
         sb_creative_map: dict[str, list[str]] = {}
         for row in sb_creatives:
@@ -2634,9 +2653,11 @@ class LingxingOpenAPIService:
             extra_meta={"asin": asin, "attribution_policy": attribution_policy},
         )
 
-    def asin_weekly_rollup(self, sid: int, asin: str, start_date: str, end_date: str) -> dict[str, Any]:
+    def asin_weekly_rollup(
+        self, sid: int, asin: str, start_date: str, end_date: str, *, profile_id: int | None = None,
+    ) -> dict[str, Any]:
         sales_rows = [row for row in self.store_sales(sid, start_date, end_date)["data"] if str(row.get("asin") or "") == asin]
-        ads_daily = self.asin_ads_daily_rollup(sid, asin, start_date, end_date)["data"]
+        ads_daily = self.asin_ads_daily_rollup(sid, asin, start_date, end_date, profile_id=profile_id)["data"]
         promotion_by_date: dict[str, list[str]] = {}
         warnings: list[str] = []
         for current_date in _iso_day_range(start_date, end_date):
@@ -2719,13 +2740,19 @@ class LingxingOpenAPIService:
             extra_meta={"asin": asin},
         )
 
-    def smoke_check(self, sid: int | None = None, site_date: str | None = None) -> dict[str, Any]:
+    def smoke_check(
+        self, sid: int | None = None, site_date: str | None = None, *,
+        allowed_profile_ids: set[int] | None = None,
+        check_ad_profile: Callable[[int], None] | None = None,
+    ) -> dict[str, Any]:
         sellers = self.seller_lists(status=1)["data"]
         if not sellers:
             raise LingxingClientError("店铺列表为空，无法继续烟测", endpoint="/erp/sc/data/seller/lists")
         seller = None
         if sid is not None:
             seller = next((item for item in sellers if int(item.get("sid") or 0) == int(sid)), None)
+            if seller is None:
+                raise LingxingConfigError("指定店铺未启用或无法解析，已停止烟测")
         if seller is None:
             seller = sellers[0]
         marketplaces = {
@@ -2764,16 +2791,28 @@ class LingxingOpenAPIService:
             "orders": len(orders["data"] or []),
             "promotions": len(promotions["data"] or []),
         }
-        try:
-            ad_accounts = self.ad_accounts(sid=sid_value)
-            ad_accounts_ok = ad_accounts["ok"]
-            sample_counts["ad_accounts"] = len(ad_accounts["data"] or [])
-            endpoint_list.append("/basicOpen/baseData/account/list")
-            first_account = next(iter(ad_accounts["data"] or []), None)
-            if first_account and first_account.get("profile_id") not in (None, ""):
-                ad_profile_id = int(first_account["profile_id"])
-        except LingxingClientError as exc:
-            warnings.append(f"ad_accounts 烟测失败: {exc.message}")
+        ad_profiles = []
+        if allowed_profile_ids is None or allowed_profile_ids:
+            try:
+                ad_accounts = self.ad_accounts(sid=sid_value)
+                ad_accounts_ok = ad_accounts["ok"]
+                endpoint_list.append("/basicOpen/baseData/account/list")
+                for row in ad_accounts["data"] or []:
+                    if not str(row.get("profile_id") or "").isdigit():
+                        continue
+                    profile = int(row["profile_id"])
+                    if allowed_profile_ids is not None and profile not in allowed_profile_ids:
+                        continue
+                    try:
+                        if check_ad_profile is not None:
+                            check_ad_profile(profile)
+                    except LingxingConfigError:
+                        continue
+                    ad_profiles.append(profile)
+                ad_profile_id = next(iter(ad_profiles), None)
+                sample_counts["ad_accounts"] = len(ad_profiles)
+            except LingxingClientError as exc:
+                warnings.append(f"ad_accounts 烟测失败: {exc.message}")
 
         if ad_profile_id is not None:
             for tool_name, count_key, ok_key in (
@@ -2782,10 +2821,11 @@ class LingxingOpenAPIService:
                 ("lingxing_ads_sb_purchased_asin_report", "sb_purchased_asin_report", "sb_purchased_asin_report_ok"),
             ):
                 try:
-                    result = self.run_endpoint_spec(
-                        tool_name,
-                        {"sid": sid_value, "report_date": site_date, "profile_id": ad_profile_id, "show_detail": 1},
-                    )
+                    with openapi_request_guard(lambda: check_ad_profile(ad_profile_id)) if check_ad_profile else nullcontext():
+                        result = self.run_endpoint_spec(
+                            tool_name,
+                            {"sid": sid_value, "report_date": site_date, "profile_id": ad_profile_id, "show_detail": 1},
+                        )
                     sample_counts[count_key] = len(result["data"] or [])
                     endpoint_list.append(str(result["meta"].get("endpoint") or tool_name))
                     if ok_key == "sp_product_ad_report_ok":
@@ -2825,6 +2865,21 @@ class LingxingOpenAPIService:
                     source_manage_inventory_ok = result["ok"]
             except LingxingClientError as exc:
                 warnings.append(f"{tool_name} 烟测失败: {exc.message}")
+
+        if check_ad_profile is not None:
+            still_authorized = []
+            for profile in ad_profiles:
+                try:
+                    check_ad_profile(profile)
+                except LingxingConfigError:
+                    continue
+                still_authorized.append(profile)
+            if "ad_accounts" in sample_counts:
+                sample_counts["ad_accounts"] = len(still_authorized)
+            if ad_profile_id not in still_authorized:
+                sp_product_ad_report_ok = sd_product_ad_report_ok = sb_purchased_asin_report_ok = False
+                for key in ("sp_product_ad_report", "sd_product_ad_report", "sb_purchased_asin_report"):
+                    sample_counts.pop(key, None)
 
         data = {
             "sid": sid_value,

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -17,7 +18,7 @@ from lib.lingxing_openapi.endpoint_specs import ENDPOINT_SPECS_BY_NAME  # noqa: 
 from lib.lingxing_openapi.errors import LingxingConfigError  # noqa: E402
 from lib.lingxing_openapi.mcp import (  # noqa: E402
     LingxingMCPApplication,
-    RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES,
+    REPORT_ACCESS_TOOL_NAMES,
     process_http_request,
 )
 
@@ -49,19 +50,20 @@ def _write_message(stream, payload: dict) -> None:
 
 
 class LingxingMCPTests(unittest.TestCase):
-    def test_restricted_operations_filters_tools_and_enforces_store_scope(self) -> None:
+    def test_operations_filters_tools_and_enforces_store_scope(self) -> None:
         app = LingxingMCPApplication()
         match = AuthMatch(
             mode="test",
-            token_id="jennifer",
-            description="Jennifer",
-            role="restricted_operations",
-            lingxing_uid=10544743,
-            allowed_sids=(7787, 7789),
+            token_id="operator-example-a",
+            description="Example operator A",
+            role="operations",
+            lingxing_uid=11,
+            allowed_sids=(101, 102),
             allowed_profile_ids=(1001, 1002),
         )
         visible = {tool["name"] for tool in app.list_tools(match)}
-        self.assertFalse(RESTRICTED_OPERATIONS_UNSAFE_TOOL_NAMES & visible)
+        self.assertTrue(REPORT_ACCESS_TOOL_NAMES <= visible)
+        self.assertIn("lingxing_fba_shipments", visible)
         self.assertIn("lingxing_product_search", visible)
         self.assertIn("lingxing_order_details", visible)
         self.assertIn("lingxing_local_product_costs", visible)
@@ -75,10 +77,10 @@ class LingxingMCPTests(unittest.TestCase):
             "warnings": [],
         }
         app.call_tool("lingxing_product_search", {"query": "广告机"}, match)
-        self.assertEqual(captured["sids"], [7787, 7789])
+        self.assertEqual(captured["sids"], [101, 102])
 
         with self.assertRaisesRegex(LingxingConfigError, "无权访问店铺 SID"):
-            app.call_tool("lingxing_product_search", {"query": "广告机", "sids": [7787, 9999]}, match)
+            app.call_tool("lingxing_product_search", {"query": "广告机", "sids": [101, 9999]}, match)
         with self.assertRaisesRegex(LingxingConfigError, "无权访问广告 Profile ID"):
             app.call_tool("lingxing_ad_accounts", {"profile_id": 9999}, match)
         with self.assertRaisesRegex(LingxingConfigError, "请改用已授权的 sid/sids"):
@@ -92,7 +94,7 @@ class LingxingMCPTests(unittest.TestCase):
             mode="test",
             token_id="unbound",
             description="Unbound",
-            role="restricted_operations",
+            role="operations",
             lingxing_uid=123,
         )
         with self.assertRaisesRegex(LingxingConfigError, "没有可访问的店铺 SID"):
@@ -101,7 +103,7 @@ class LingxingMCPTests(unittest.TestCase):
         return_args = {}
         app.tools["lingxing_return_analysis"].handler = lambda args: return_args.update(args) or {
             "ok": True,
-            "data": [{"infoDTOList": [{"sid": 7787}]}],
+            "data": [{"infoDTOList": [{"sid": 101}]}],
             "meta": {},
             "warnings": [],
         }
@@ -110,7 +112,7 @@ class LingxingMCPTests(unittest.TestCase):
             {"startDate": "2026-11-01", "endDate": "2026-11-02", "asinType": "msku", "dateType": 0},
             match,
         )
-        self.assertEqual(return_args["storeId"], [7787, 7789])
+        self.assertEqual(return_args["storeId"], [101, 102])
         with self.assertRaisesRegex(LingxingConfigError, "无权访问店铺 SID"):
             app.call_tool(
                 "lingxing_return_analysis",
@@ -119,7 +121,7 @@ class LingxingMCPTests(unittest.TestCase):
                     "endDate": "2026-11-02",
                     "asinType": "msku",
                     "dateType": 0,
-                    "storeId": [7787, 9999],
+                    "storeId": [101, 9999],
                 },
                 match,
             )
@@ -140,39 +142,142 @@ class LingxingMCPTests(unittest.TestCase):
     def test_return_analysis_uses_supported_page_size(self) -> None:
         self.assertEqual(ENDPOINT_SPECS_BY_NAME["lingxing_return_analysis"].page_size, 200)
 
-    def test_restricted_operations_filters_store_and_ad_account_results(self) -> None:
+    def test_operations_filters_store_and_ad_account_results(self) -> None:
         app = LingxingMCPApplication()
         match = AuthMatch(
             mode="test",
-            token_id="sienna",
-            description="Sienna",
-            role="restricted_operations",
-            lingxing_uid=11575880,
-            allowed_sids=(7787,),
+            token_id="operator-example-b",
+            description="Example operator B",
+            role="operations",
+            lingxing_uid=22,
+            allowed_sids=(101,),
             allowed_profile_ids=(1001,),
         )
         app.tools["lingxing_seller_lists"].handler = lambda _: {
             "ok": True,
-            "data": [{"sid": 7787}, {"sid": 7789}],
+            "data": [{"sid": 101}, {"sid": 102}],
             "meta": {},
             "warnings": [],
         }
         sellers = app.call_tool("lingxing_seller_lists", {}, match)
-        self.assertEqual(sellers["data"], [{"sid": 7787}])
+        self.assertEqual(sellers["data"], [{"sid": 101}])
         self.assertTrue(sellers["meta"]["scope_filtered"])
 
         app.tools["lingxing_ad_accounts"].handler = lambda _: {
             "ok": True,
             "data": [
-                {"sid": 7787, "profile_id": 1001},
-                {"sid": 7787, "profile_id": 1002},
-                {"sid": 7789, "profile_id": 1001},
+                {"sid": 101, "profile_id": 1001},
+                {"sid": 101, "profile_id": 1002},
+                {"sid": 102, "profile_id": 1001},
             ],
             "meta": {},
             "warnings": [],
         }
         accounts = app.call_tool("lingxing_ad_accounts", {}, match)
-        self.assertEqual(accounts["data"], [{"sid": 7787, "profile_id": 1001}])
+        self.assertEqual(accounts["data"], [{"sid": 101, "profile_id": 1001}])
+
+    def test_operations_checks_each_members_scope_and_preserves_shared_order_details(self) -> None:
+        app = LingxingMCPApplication()
+        self.assertNotIn("restricted_operations", app.role_tool_names)
+        current = AuthMatch("multi", "operator-a", "", "operations", 1, (101,))
+        legacy = AuthMatch("multi", "operator-b", "", "restricted_operations", 2, (102,))
+        unbound = AuthMatch("multi", "operator-c", "", "operations", allowed_sids=(101,))
+        calls = []
+        app.tools["lingxing_product_performance"].handler = lambda args: calls.append(args["sid"]) or {"data": []}
+        app.tools["lingxing_order_details"].handler = lambda _: {"data": []}
+
+        for match, allowed, denied in [(current, 101, 102), (legacy, 102, 101)]:
+            app.call_tool("lingxing_product_performance", {"sid": allowed}, match)
+            with self.assertRaisesRegex(LingxingConfigError, "无权访问店铺 SID"):
+                app.call_tool("lingxing_product_performance", {"sid": denied}, match)
+            self.assertEqual(app.call_tool("lingxing_order_details", {"order_id": "fixture"}, match), {"data": []})
+        with self.assertRaisesRegex(LingxingConfigError, "未绑定领星 ERP UID"):
+            app.call_tool("lingxing_product_performance", {"sid": 101}, unbound)
+        self.assertEqual(calls, [101, 102])
+
+    def test_finance_checks_stores_before_dispatch_and_filters_catalog(self) -> None:
+        app = LingxingMCPApplication()
+        finance = AuthMatch("multi", "finance-a", "", "finance", 1, (101,))
+        unbound = AuthMatch("multi", "finance-b", "", "finance")
+        profit = Mock(return_value={"data": []})
+        app.tools["lingxing_profit_asin"].handler = profit
+        app.tools["lingxing_profit_report_order_list"].handler = profit
+        app.tools["lingxing_seller_lists"].handler = lambda _: {"data": [{"sid": 101}, {"sid": 102}]}
+
+        app.call_tool("lingxing_profit_asin", {"sid": 101}, finance)
+        app.call_tool("lingxing_profit_report_order_list", {}, finance)
+        self.assertEqual(profit.call_args_list[1].args[0]["sids"], [101])
+        self.assertEqual(app.call_tool("lingxing_seller_lists", {}, finance)["data"], [{"sid": 101}])
+        with self.assertRaisesRegex(LingxingConfigError, "无权访问店铺 SID"):
+            app.call_tool("lingxing_profit_asin", {"sid": 102}, finance)
+        with self.assertRaisesRegex(LingxingConfigError, "未绑定领星 ERP UID"):
+            app.call_tool("lingxing_profit_asin", {"sid": 101}, unbound)
+        self.assertEqual(profit.call_count, 2)
+
+    def test_report_access_is_bound_to_member_and_authorized_store(self) -> None:
+        app = LingxingMCPApplication()
+        ops = AuthMatch("multi", "ops", "", "operations", 1, (101, 102))
+        same_uid_other_member = AuthMatch("multi", "other", "", "finance", 1, (101,))
+        revoked_sid = AuthMatch("multi", "ops", "", "operations", 1, (102,))
+        create = Mock(return_value={"data": {"task_id": "vendor-task"}})
+        query = Mock(return_value={"data": {"report_document_id": "vendor-doc", "progress_status": "DONE"}})
+        refresh = Mock(return_value={"data": {"report_document_id": "vendor-doc"}})
+        download = Mock(return_value={"data": {"parsed_format": "csv", "data": []}})
+        for action, handler in (("create", create), ("query", query), ("refresh_url", refresh), ("download", download)):
+            app.tools["lingxing_report_export_" + action].handler = handler
+
+        for member in (ops, same_uid_other_member):
+            with self.subTest(role=member.role):
+                store = {"sid": 101}
+                task = app.call_tool("lingxing_report_export_create", {**store, "report_type": "fixture"}, member)["data"]["task_id"]
+                self.assertNotEqual(task, "vendor-task")
+                document = app.call_tool("lingxing_report_export_query", {**store, "task_id": task}, member)["data"]["report_document_id"]
+                self.assertNotEqual(document, "vendor-doc")
+                self.assertEqual(query.call_args.args[0]["task_id"], "vendor-task")
+                app.call_tool("lingxing_report_export_refresh_url", {**store, "report_document_id": document}, member)
+                self.assertEqual(refresh.call_args.args[0]["report_document_id"], "vendor-doc")
+                app.call_tool("lingxing_report_export_download", {**store, "report_document_id": document}, member)
+                self.assertEqual(download.call_args.args[0]["report_document_id"], "vendor-doc")
+                if member is ops:
+                    scoped_task, scoped_doc = task, document
+
+        for name, args, member in (
+            ("create", {"sid": 101, "marketplace_ids": ["other"]}, ops),
+            ("create", {"sid": 101, "region": "eu"}, ops),
+            ("create", {"sid": 101, "seller_id": "other"}, ops),
+            ("query", {"sid": 101, "task_id": "vendor-task"}, ops),
+            ("query", {"sid": 101, "task_id": scoped_task[:-1]}, ops),
+            ("query", {"sid": 101, "task_id": scoped_task}, same_uid_other_member),
+            ("query", {"sid": 102, "task_id": scoped_task}, ops),
+            ("query", {"sid": 101, "task_id": scoped_task}, revoked_sid),
+            ("refresh_url", {"sid": 101, "report_document_id": scoped_task}, ops),
+            ("download", {"sid": 101, "report_document_id": scoped_doc, "url": "https://example.invalid"}, ops),
+            ("download", {"report_document_id": scoped_doc}, ops),
+        ):
+            with self.subTest(name=name), self.assertRaises(LingxingConfigError):
+                app.call_tool("lingxing_report_export_" + name, args, member)
+        self.assertEqual([h.call_count for h in (create, query, refresh, download)], [2, 2, 2, 2])
+
+    def test_implicit_ad_profile_is_checked_before_handler(self) -> None:
+        app = LingxingMCPApplication()
+        match = AuthMatch("multi", "ops", "", "operations", 1, (101, 102), (1001, 1002),
+                          profile_store_pairs=((101, 1001), (101, 1002)))
+        service_lookup = Mock(side_effect=AssertionError("unexpected advertising catalog lookup"))
+        app.service.ad_accounts = service_lookup
+        handler = Mock(return_value={"data": []})
+        for name in ("lingxing_ads_sp_campaigns", "lingxing_asin_ads_daily_rollup", "lingxing_ads_update_sp_campaign"):
+            app.tools[name].handler = handler
+            with self.assertRaisesRegex(LingxingConfigError, "无法唯一确定"):
+                app.call_tool(name, {"sid": 101}, match)
+        handler.assert_not_called()
+        match = AuthMatch("multi", "ops", "", "operations", 1, (101, 102), (1001, 1002),
+                          profile_store_pairs=((101, 1001), (102, 1002)))
+        with self.assertRaisesRegex(LingxingConfigError, "不属于指定店铺"):
+            app.call_tool("lingxing_ads_sp_campaigns", {"sid": 101, "profile_id": 1002}, match)
+        app.call_tool("lingxing_ads_sp_campaigns", {"sid": 101}, match)
+        self.assertEqual(handler.call_args.args[0]["profile_id"], 1001)
+        service_lookup.assert_not_called()
+
     def test_product_search_is_visible_to_minimal_and_operations(self) -> None:
         app = LingxingMCPApplication()
         for role in ("minimal", "operations"):

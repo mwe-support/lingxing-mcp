@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import subprocess
 import threading
@@ -15,10 +16,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 import zipfile
 
 from .errors import (
@@ -46,6 +50,7 @@ class RateLimitRule:
 
 KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     # Capacity-1 endpoints in the current production allowlist.
+    "/erp/sc/data/account/lists": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/seller/lists": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/seller/allMarketplace": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/mws/orders": RateLimitRule(1.0, 1, "openapi_docs"),
@@ -63,6 +68,7 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     "/basicOpen/finance/profitReport/order/transcation/list": RateLimitRule(1.0, 1, "openapi_docs"),
     "/basicOpen/openapi/salesOrder/multi-channel/list/transaction": RateLimitRule(1.0, 1, "openapi_docs"),
     # Official capacity is 10; retain the existing conservative production queue.
+    "/basicOpen/baseData/account/list": RateLimitRule(1.0, 1, "conservative"),
     "/pb/openapi/newad/spNegativeTargetsOrKeywords": RateLimitRule(1.0, 1, "conservative"),
     "/pb/openapi/newad/hsaNegativeKeywords": RateLimitRule(1.0, 1, "conservative"),
     "/pb/openapi/newad/hsaNegativeTargets": RateLimitRule(1.0, 1, "conservative"),
@@ -93,6 +99,54 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
 
 _RATE_LIMIT_BUCKETS: dict[str, "_TokenBucket"] = {}
 _RATE_LIMIT_BUCKETS_LOCK = threading.Lock()
+_TOKEN_REFRESH_LOCK = threading.Lock()
+_REQUEST_GUARD: ContextVar[Callable[[], object] | None] = ContextVar("lingxing_request_guard", default=None)
+_REQUEST_DEADLINE: ContextVar[float | None] = ContextVar("lingxing_request_deadline", default=None)
+_CACHE_TOKEN_ONLY: ContextVar[bool] = ContextVar("lingxing_cache_token_only", default=False)
+
+
+@contextmanager
+def openapi_request_guard(check: Callable[[], object]) -> Iterator[None]:
+    token = _REQUEST_GUARD.set(check)
+    try:
+        yield
+    finally:
+        _REQUEST_GUARD.reset(token)
+
+
+@contextmanager
+def openapi_request_budget(seconds: float, *, cached_token_only: bool = False) -> Iterator[None]:
+    deadline = time.monotonic() + seconds
+    previous = _REQUEST_DEADLINE.get()
+    token = _REQUEST_DEADLINE.set(min(previous, deadline) if previous is not None else deadline)
+    cache_only = _CACHE_TOKEN_ONLY.set(cached_token_only or _CACHE_TOKEN_ONLY.get())
+    try:
+        yield
+    finally:
+        _CACHE_TOKEN_ONLY.reset(cache_only)
+        _REQUEST_DEADLINE.reset(token)
+
+
+def _request_timeout(endpoint: str, default: float) -> float:
+    deadline = _REQUEST_DEADLINE.get()
+    if deadline is None:
+        return default
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise LingxingRequestError("领星请求超过本轮时间预算", endpoint=endpoint, code="request_budget_exceeded")
+    return min(remaining, default)
+
+
+def check_openapi_request_budget(endpoint: str) -> None:
+    _request_timeout(endpoint, math.inf)
+
+
+def _retry_after_seconds(value: str) -> float | None:
+    try:
+        delay = float(value) if value.isascii() and value.isdecimal() else parsedate_to_datetime(value).timestamp() - time.time()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return max(0.0, delay) if math.isfinite(delay) else None
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -207,7 +261,17 @@ class _TokenBucket:
         self.capacity = max(1, int(rule.burst))
         self.tokens = float(self.capacity)
         self.updated_at = time.monotonic()
+        self.blocked_until = self.updated_at
         self.condition = threading.Condition()
+
+    def defer(self, seconds: float) -> None:
+        with self.condition:
+            self.blocked_until = max(self.blocked_until, time.monotonic() + seconds)
+            self.condition.notify_all()
+
+    def cooldown(self) -> float:
+        with self.condition:
+            return max(0.0, self.blocked_until - time.monotonic())
 
     def update(self, rule: RateLimitRule) -> None:
         with self.condition:
@@ -235,14 +299,15 @@ class _TokenBucket:
             while True:
                 now = time.monotonic()
                 self._refill(now)
-                if self.tokens >= 1.0:
+                cooldown = max(0.0, self.blocked_until - now)
+                if not cooldown and self.tokens >= 1.0:
                     self.tokens -= 1.0
                     return now - started_at
                 remaining = deadline - now
-                if remaining <= 0:
+                if remaining <= 0 or cooldown > remaining:
                     return None
                 seconds_until_token = (1.0 - self.tokens) / self.rate_per_second
-                self.condition.wait(min(remaining, max(0.01, seconds_until_token)))
+                self.condition.wait(min(remaining, max(0.01, seconds_until_token, cooldown)))
 
 
 def _get_rate_limit_bucket(endpoint: str, rule: RateLimitRule) -> _TokenBucket:
@@ -429,12 +494,26 @@ class LingxingOpenAPIClient:
         self.token_cache_file.write_text(_json_dumps(payload), encoding="utf-8")
 
     def _request_bytes(self, request: urllib.request.Request, *, endpoint: str) -> RawResponse:
+        guard = _REQUEST_GUARD.get()
+        if guard is not None:
+            guard()
+        timeout = _request_timeout(endpoint, self.timeout)
+        if _env_bool("LINGXING_OPENAPI_RATE_LIMIT_ENABLED", True):
+            with _RATE_LIMIT_BUCKETS_LOCK:
+                bucket = _RATE_LIMIT_BUCKETS.get(_normalize_endpoint(endpoint))
+            retry_after = bucket.cooldown() if bucket is not None else 0.0
+            if retry_after:
+                raise LingxingRequestError("领星接口仍在限流冷却期，未发送请求", endpoint=endpoint,
+                                           code="local_rate_limit_timeout", details={"retry_after_seconds": retry_after})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 body = response.read()
                 headers = {str(key): str(value) for key, value in response.info().items()}
                 final_url = str(response.geturl() or request.full_url)
         except urllib.error.HTTPError as exc:
+            retry_after = _retry_after_seconds(exc.headers.get("Retry-After", "")) if exc.headers else None
+            if exc.code == 429 and retry_after is not None and _env_bool("LINGXING_OPENAPI_RATE_LIMIT_ENABLED", True):
+                _get_rate_limit_bucket(endpoint, _rate_limit_rule_for_endpoint(endpoint)).defer(retry_after)
             try:
                 detail = exc.read().decode("utf-8", errors="ignore")
             except (OSError, HTTPException):
@@ -444,6 +523,7 @@ class LingxingOpenAPIClient:
                 endpoint=endpoint,
                 code=exc.code,
                 hint=hint_for_business_error(exc.code, detail, endpoint),
+                details={"retry_after_seconds": retry_after} if retry_after is not None else None,
             ) from exc
         except urllib.error.URLError as exc:
             raise LingxingTransportError(
@@ -456,6 +536,7 @@ class LingxingOpenAPIClient:
                 "读取领星响应超时" if isinstance(exc, TimeoutError) else "读取领星响应失败",
                 endpoint=endpoint,
             ) from exc
+        _request_timeout(endpoint, self.timeout)
         return RawResponse(body=body, headers=headers, final_url=final_url)
 
     def _request(self, request: urllib.request.Request, *, endpoint: str) -> dict[str, Any]:
@@ -527,14 +608,25 @@ class LingxingOpenAPIClient:
         cached = self.get_cached_token()
         if cached and cached.is_valid():
             return cached
-        if cached and cached.refresh_token:
-            try:
-                refreshed = self.refresh_access_token(cached.refresh_token)
-                if refreshed.is_valid(lead_seconds=0):
-                    return refreshed
-            except LingxingClientError:
-                pass
-        return self.fetch_access_token()
+        if _CACHE_TOKEN_ONLY.get():
+            raise LingxingRequestError("等待网关取得有效的领星令牌", code="ad_scope_token_pending")
+        with _TOKEN_REFRESH_LOCK:
+            cached = self.get_cached_token()
+            if cached and cached.is_valid():
+                return cached
+            if cached and cached.refresh_token:
+                try:
+                    refreshed = self.refresh_access_token(cached.refresh_token)
+                    if refreshed.is_valid(lead_seconds=0):
+                        return refreshed
+                except LingxingClientError as exc:
+                    if (
+                        isinstance(exc, LingxingConfigError)
+                        or str(exc.code) in {"429", "local_rate_limit_timeout", "request_budget_exceeded"}
+                        or exc.details.get("retry_after_seconds") is not None
+                    ):
+                        raise
+            return self.fetch_access_token()
 
     def _build_public_query(self, business_params: dict[str, Any]) -> dict[str, str]:
         token_bundle = self.ensure_access_token()
@@ -578,7 +670,7 @@ class LingxingOpenAPIClient:
         rule = _rate_limit_rule_for_endpoint(endpoint)
         if rule.rate_per_second <= 0:
             return
-        timeout = max(0.0, _env_float("LINGXING_OPENAPI_RATE_LIMIT_WAIT_TIMEOUT", 60.0))
+        timeout = _request_timeout(endpoint, max(0.0, _env_float("LINGXING_OPENAPI_RATE_LIMIT_WAIT_TIMEOUT", 60.0)))
         waited = _get_rate_limit_bucket(endpoint, rule).acquire(timeout)
         if waited is None:
             raise LingxingRequestError(
@@ -648,16 +740,17 @@ class LingxingOpenAPIClient:
         pagination_mode: str = "offset",
         extra_headers: dict[str, str] | None = None,
         strict_data_list: bool = False,
+        strict_offset_max_pages: int | None = None,
     ) -> PagedRows:
         def rows_from(payload: dict[str, Any]) -> list[dict[str, Any]]:
             data = extract_path_value(payload, data_path)
-            if not strict_data_list:
+            if not strict_data_list and strict_offset_max_pages is None:
                 data = data or []
             if not isinstance(data, list):
                 raise LingxingRequestError(
                     f"{path} 返回 {data_path} 不是数组",
                     endpoint=path,
-                    details=None if strict_data_list else {"payload": payload},
+                    details=None if strict_data_list or strict_offset_max_pages is not None else {"payload": payload},
                 )
             return data
 
@@ -710,7 +803,10 @@ class LingxingOpenAPIClient:
             return PagedRows(rows=results, page_count=page_count, total=total, next_token=None)
 
         offset = int(body.get("offset") or 0)
+        seen_rows: set[str] = set()
         while True:
+            if strict_offset_max_pages is not None and page_count >= strict_offset_max_pages:
+                raise LingxingRequestError("授权目录超过分页上限", endpoint=path)
             page_count += 1
             page_body = dict(body)
             page_body["offset"] = offset
@@ -719,6 +815,23 @@ class LingxingOpenAPIClient:
             data = rows_from(payload)
             results.extend(data)
             total_raw = extract_path_value(payload, total_path)
+            if strict_offset_max_pages is not None:
+                value = str(total_raw)
+                if not value.isascii() or not value.isdecimal():
+                    raise LingxingRequestError("授权目录缺少有效的 total", endpoint=path)
+                declared = int(value)
+                if total is not None and declared != total:
+                    raise LingxingRequestError("授权目录分页期间 total 变化", endpoint=path)
+                if (
+                    declared > page_size * strict_offset_max_pages or len(data) > page_size
+                    or offset + len(data) > declared or (not data and offset < declared)
+                ):
+                    raise LingxingRequestError("授权目录分页不完整或超过上限", endpoint=path)
+                for row in data:
+                    fingerprint = json.dumps(row, sort_keys=True, separators=(",", ":"))
+                    if fingerprint in seen_rows:
+                        raise LingxingRequestError("授权目录分页返回重复记录", endpoint=path)
+                    seen_rows.add(fingerprint)
             total = int(total_raw) if total_raw not in (None, "") else total
             offset += len(data)
             if not data or (total is not None and offset >= total) or (total is None and len(data) < page_size):
