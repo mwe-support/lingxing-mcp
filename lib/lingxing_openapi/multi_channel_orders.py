@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from .client import PagedRows, extract_path_value
 from .errors import LingxingConfigError
+from .store_scope import record_sid
 
 
 MCF_ORDER_LIST_ENDPOINT = "/order/amzod/api/orderList"
@@ -50,36 +51,42 @@ class MultiChannelOrderQuery:
 def query_multi_channel_orders(client: MultiChannelOrderClient, query: MultiChannelOrderQuery) -> dict[str, Any]:
     _validate_query(query)
     page = _fetch_order_list(client, query)
-    records = _normalize_records(page.rows)
+    records = _normalize_records(page.rows, set(query.sids))
+    all_rows_verified = len(records) == len(page.rows)
     records, filter_warnings = _filter_exact_ids(records, query)
     warnings = list(filter_warnings)
-    if page.total is not None and len(page.rows) < page.total:
+    if not all_rows_verified:
+        warnings.append("已排除无法验证为请求店铺的订单记录，未返回上游总数。")
+    elif page.total is not None and len(page.rows) < page.total:
         warnings.append("结果已按 max_records 截断；请缩小日期范围或提高 max_records 后分批查询。")
 
     requested_endpoints = [MCF_ORDER_LIST_ENDPOINT]
     order_infos = _order_infos(records)
+    dropped_details = False
     if order_infos:
         if query.include_product_detail:
-            _attach_batch_detail(client, records, order_infos, MCF_PRODUCT_ENDPOINT, "product_detail")
+            dropped_details |= _attach_batch_detail(client, records, order_infos, MCF_PRODUCT_ENDPOINT, "product_detail")
             requested_endpoints.append(MCF_PRODUCT_ENDPOINT)
         if query.include_logistics_detail:
-            _attach_batch_detail(client, records, order_infos, MCF_LOGISTICS_ENDPOINT, "logistics_detail")
+            dropped_details |= _attach_batch_detail(client, records, order_infos, MCF_LOGISTICS_ENDPOINT, "logistics_detail")
             requested_endpoints.append(MCF_LOGISTICS_ENDPOINT)
         if query.include_return_detail:
-            _attach_batch_detail(client, records, order_infos, MCF_RETURN_ENDPOINT, "return_detail")
+            dropped_details |= _attach_batch_detail(client, records, order_infos, MCF_RETURN_ENDPOINT, "return_detail")
             requested_endpoints.append(MCF_RETURN_ENDPOINT)
         if query.include_transaction_detail:
-            _attach_transaction_detail(client, records)
+            dropped_details |= _attach_transaction_detail(client, records)
             requested_endpoints.append(MCF_TRANSACTION_ENDPOINT)
     elif _detail_requested(query):
         warnings.append("当前列表结果缺少 sid + seller_fulfillment_order_id，未执行商品/物流/退换货详情补充。")
+    if dropped_details:
+        warnings.append("已排除无法验证店铺或订单归属的订单明细。")
 
     return {
         "ok": True,
         "data": {
             "records": records,
             "count": len(records),
-            "total": page.total,
+            "total": page.total if all_rows_verified else None,
         },
         "meta": {
             "endpoint": MCF_ORDER_LIST_ENDPOINT,
@@ -145,10 +152,13 @@ def _fetch_order_list(client: MultiChannelOrderClient, query: MultiChannelOrderQ
     return PagedRows(rows=rows, page_count=page_count, total=total)
 
 
-def _normalize_records(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _normalize_records(rows: list[dict[str, Any]], requested_sids: set[int]) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for row in rows:
-        record = dict(row)
+        sid = record_sid(row.get("sid"))
+        if sid is None or sid not in requested_sids or not _matches_embedded_sids(row, sid):
+            continue
+        record = {**row, "sid": sid}
         record.setdefault("items", record.get("listing_info") or [])
         records.append(record)
     return records
@@ -176,17 +186,15 @@ def _detail_requested(query: MultiChannelOrderQuery) -> bool:
 
 def _order_infos(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     infos: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: set[tuple[int, str]] = set()
     for record in records:
         sid = record.get("sid")
         seller_order_id = str(record.get("seller_fulfillment_order_id") or "").strip()
-        if sid in (None, "") or not seller_order_id:
-            continue
         key = _order_key(sid, seller_order_id)
-        if key in seen:
+        if key is None or key in seen:
             continue
         seen.add(key)
-        infos.append({"sid": int(sid), "seller_fulfillment_order_id": seller_order_id})
+        infos.append({"sid": key[0], "seller_fulfillment_order_id": key[1]})
     return infos
 
 
@@ -196,23 +204,46 @@ def _attach_batch_detail(
     order_infos: list[dict[str, Any]],
     endpoint: str,
     field_name: str,
-) -> None:
-    detail_by_key: dict[str, dict[str, Any]] = {}
+) -> bool:
+    detail_by_key: dict[tuple[int, str], dict[str, Any]] = {}
+    expected_orders: dict[tuple[int, str], set[str]] = {}
+    for record in records:
+        key = _order_key(record.get("sid"), record.get("seller_fulfillment_order_id"))
+        if key is not None:
+            expected_orders.setdefault(key, set()).add(str(record.get("amazon_order_id") or "").strip())
+    dropped = False
     for index in range(0, len(order_infos), MCF_DETAIL_BATCH_SIZE):
         batch = order_infos[index:index + MCF_DETAIL_BATCH_SIZE]
+        requested = {_order_key(item["sid"], item["seller_fulfillment_order_id"]) for item in batch}
+        ambiguous: set[tuple[int, str]] = set()
         payload = client.post_json(endpoint, {"order_info": batch})
         data = payload.get("data") or []
         if not isinstance(data, list):
             raise LingxingConfigError(f"{endpoint} 返回 data 不是数组")
         for detail in data:
-            if isinstance(detail, dict):
-                key = _order_key(detail.get("sid"), detail.get("seller_fulfillment_order_id"))
-                detail_by_key[key] = detail
+            key = _order_key(detail.get("sid"), detail.get("seller_fulfillment_order_id")) if isinstance(detail, dict) else None
+            if key is None or key not in requested or not _matches_embedded_sids(detail, key[0]):
+                dropped = True
+                continue
+            if len(expected_orders[key]) != 1 or (
+                expected_orders[key] != {""}
+                and str(detail.get("amazon_order_id") or "").strip() not in expected_orders[key]
+            ):
+                dropped = True
+                continue
+            if key in detail_by_key or key in ambiguous:
+                detail_by_key.pop(key, None)
+                ambiguous.add(key)
+                dropped = True
+                continue
+            detail_by_key[key] = detail
     for record in records:
         record[field_name] = detail_by_key.get(_order_key(record.get("sid"), record.get("seller_fulfillment_order_id")))
+    return dropped
 
 
-def _attach_transaction_detail(client: MultiChannelOrderClient, records: list[dict[str, Any]]) -> None:
+def _attach_transaction_detail(client: MultiChannelOrderClient, records: list[dict[str, Any]]) -> bool:
+    dropped = False
     for record in records:
         amazon_order_id = str(record.get("amazon_order_id") or "").strip()
         sid = record.get("sid")
@@ -220,11 +251,48 @@ def _attach_transaction_detail(client: MultiChannelOrderClient, records: list[di
             record["transaction_detail"] = None
             continue
         payload = client.post_json(MCF_TRANSACTION_ENDPOINT, {"sid": int(sid), "amazonOrderId": amazon_order_id})
-        record["transaction_detail"] = payload.get("data") or {}
+        detail = payload.get("data")
+        rows = detail.get("list") if isinstance(detail, dict) else None
+        if not isinstance(rows, list) or not _matches_embedded_sids(detail, sid) or not _matches_amazon_order(
+            detail, amazon_order_id,
+        ) or any(
+            not isinstance(row, dict) or record_sid(row.get("sid")) != sid or not _matches_amazon_order(row, amazon_order_id)
+            for row in rows
+        ):
+            record["transaction_detail"] = None
+            dropped = True
+            continue
+        # No verified transaction rows means there is no safe aggregate to expose.
+        record["transaction_detail"] = detail if rows else {"list": []}
+    return dropped
 
 
-def _order_key(sid: Any, seller_fulfillment_order_id: Any) -> str:
-    return f"{sid}|{str(seller_fulfillment_order_id or '').strip()}"
+def _order_key(sid: Any, seller_fulfillment_order_id: Any) -> tuple[int, str] | None:
+    parsed = record_sid(sid)
+    order = str(seller_fulfillment_order_id or "").strip()
+    return (parsed, order) if parsed is not None and order else None
+
+
+def _matches_embedded_sids(value: Any, sid: int) -> bool:
+    if isinstance(value, list):
+        return all(_matches_embedded_sids(item, sid) for item in value)
+    if not isinstance(value, dict):
+        return True
+    if "sid" in value and record_sid(value["sid"]) != sid:
+        return False
+    # These detail lists carry their own required SID in Lingxing's contract.
+    for key in ("shipItems", "return_tab"):
+        rows = value.get(key)
+        if rows is not None and (
+            not isinstance(rows, list)
+            or any(not isinstance(row, dict) or record_sid(row.get("sid")) != sid for row in rows)
+        ):
+            return False
+    return all(_matches_embedded_sids(item, sid) for item in value.values())
+
+
+def _matches_amazon_order(record: dict[str, Any], order_id: str) -> bool:
+    return all(key not in record or str(record[key] or "").strip() == order_id for key in ("amazon_order_id", "amazonOrderId"))
 
 
 def _unique_strings(values: list[str]) -> list[str]:

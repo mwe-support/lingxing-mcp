@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -18,10 +18,11 @@ if str(ROOT) not in sys.path:
 
 from lib.lingxing_openapi.auth import AuthMatch, AuthTokenRecord, BearerAuthConfig  # noqa: E402
 from lib.lingxing_openapi.audit import MCPAuditLogger  # noqa: E402
-from lib.lingxing_openapi.client import LingxingOpenAPIClient, rate_limit_rule_for_endpoint  # noqa: E402
+from lib.lingxing_openapi.client import LingxingOpenAPIClient, PagedRows, rate_limit_rule_for_endpoint  # noqa: E402
 from lib.lingxing_openapi.erp_scope import ACCOUNT_LIST, SELLER_LIST, ERPScopeRefresh  # noqa: E402
 from lib.lingxing_openapi.errors import LingxingConfigError, LingxingTransportError  # noqa: E402
 from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server, process_http_request  # noqa: E402
+from lib.lingxing_openapi.services import LingxingOpenAPIService  # noqa: E402
 
 
 class ERPScopeFixture:
@@ -74,7 +75,7 @@ class ERPScopeTests(unittest.TestCase):
             "operator-fixture", "fixture-token", "", "active", "", "", role=role, lingxing_uid=11,
         ),))
 
-    def http_tool_call(self, app, auth, name, arguments):
+    def http_tool_call(self, app, auth, name, arguments, *, expect_error=True):
         status, payload = process_http_request(
             app, auth=auth, method="POST", path="/mcp",
             headers={"Authorization": "Bearer fixture-token", "Content-Type": "application/json"},
@@ -82,7 +83,7 @@ class ERPScopeTests(unittest.TestCase):
                              "params": {"name": name, "arguments": arguments}}).encode(),
         )
         self.assertEqual(status, 200)
-        self.assertTrue(payload["result"]["isError"])
+        self.assertEqual(payload["result"]["isError"], expect_error)
         return payload
 
     def test_business_errors_are_rechecked_before_serializing_http_response(self) -> None:
@@ -152,6 +153,157 @@ class ERPScopeTests(unittest.TestCase):
         self.assertEqual(payload["result"]["structuredContent"]["error"]["code"], "erp_scope_changed")
         self.assertNotIn("fixture-report", json.dumps(payload))
         self.assertNotIn("opaque-fixture-signature", json.dumps(payload))
+
+    def test_smoke_ad_error_is_not_returned_after_profile_revocation_or_expiration(self) -> None:
+        for change in ("profile", "expired", "unchanged"):
+            with self.subTest(change=change):
+                fixture = ERPScopeFixture()
+                clock = [0.]
+                sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
+                self.assertTrue(sync.refresh())
+                self.assertTrue(sync.refresh_profiles())
+                service = LingxingOpenAPIService(client=fixture)
+                service.seller_lists = Mock(return_value={"data": [{"sid": 101, "mid": 1, "name": "Fixture Store"}]})
+                service.marketplaces = Mock(return_value={"data": [{"mid": 1, "code": "US"}]})
+                service.store_sales = Mock(return_value={"ok": True, "data": []})
+                service.orders = Mock(return_value={"ok": True, "data": []})
+                service.promotion_listing = Mock(return_value={"ok": True, "data": []})
+                service.ad_accounts = Mock(return_value={"ok": True, "data": fixture.ads})
+                app = LingxingMCPApplication(service=service, erp_scope=sync)
+                marker = "opaque-ad-diagnostic-fixture"
+
+                def endpoint(name, args):
+                    if name == "lingxing_ads_sp_product_ad_report" and change != "unchanged":
+                        if change == "profile":
+                            fixture.ads = fixture.ads[1:]
+                            self.assertTrue(sync.refresh_profiles())
+                        else:
+                            clock[0] = 899.
+                            self.assertTrue(sync.refresh())
+                            clock[0] = 900.
+                        raise LingxingTransportError(marker, code=403)
+                    return {"ok": True, "data": [], "meta": {"endpoint": "/fixture"}}
+
+                service.run_endpoint_spec = Mock(side_effect=endpoint)
+                payload = self.http_tool_call(
+                    app, self.http_auth("operations"), "lingxing_smoke_check", {"sid": 101, "date": "2026-12-08"},
+                    expect_error=change != "unchanged",
+                )
+                content = payload["result"]["structuredContent"]
+                if change == "unchanged":
+                    self.assertTrue(content["data"]["store_sales_ok"])
+                    self.assertTrue(content["data"]["sp_product_ad_report_ok"])
+                else:
+                    self.assertEqual(content["error"]["code"], "erp_scope_changed")
+                    self.assertNotIn(marker, json.dumps(payload))
+
+    def test_product_cache_projects_only_verified_children_for_each_member(self) -> None:
+        fixture = ERPScopeFixture()
+        fixture.accounts[0]["seller"] = "First Shop"
+        fixture.accounts[1]["seller"] = "Second Shop"
+        sync = ERPScopeRefresh(fixture, {11, 22})
+        self.assertTrue(sync.refresh())
+        service = LingxingOpenAPIService(client=fixture)
+        service.seller_lists = Mock(return_value={"data": fixture.sellers})
+        page = PagedRows(rows=[
+            {
+                "sids": [101, 102], "local_name": "unverified summary name", "item_name": "unverified summary title",
+                "asins": [{"asin": "FIXTURE-A", "sid": 101}, {"asin": "FIXTURE-B", "sid": 102},
+                          {"asin": "UNKNOWN-ASIN-FIXTURE"}, {"asin": "INVALID-ASIN-FIXTURE", "sid": "unknown"}],
+                "price_list": [{"local_name": "Display Alpha", "sid": "0101"}, {"local_name": "Display Beta", "sid": 102},
+                               {"local_name": "Unknown quote marker"}, {"local_name": "Invalid quote marker", "sid": False}],
+            },
+            {"sids": [101], "local_name": "unverified conflicting title", "price_list": [{"local_name": "Display Known", "sid": 101}],
+             "asins": [{"asin": "FIXTURE-KNOWN", "sid": 101}, {"asin": "CONFLICT-ASIN-FIXTURE", "sid": 102}]},
+            {"local_name": "Display Missing Parent", "asins": [{"asin": "MISSING-PARENT-FIXTURE", "sid": 101}]},
+            {"sids": [101, "invalid"], "local_name": "Display Invalid Parent", "asins": [{"asin": "INVALID-PARENT-FIXTURE", "sid": 101}]},
+        ], page_count=3, total=4)
+        fixture.paged_post_detailed = Mock(return_value=page)
+        app = LingxingMCPApplication(service=service, erp_scope=sync)
+        alpha = AuthMatch("multi", "alpha-fixture", "", "operations", 11)
+        beta = AuthMatch("multi", "beta-fixture", "", "operations", 22)
+        for actor, expected in ((alpha, {"FIXTURE-A", "FIXTURE-KNOWN"}), (beta, {"FIXTURE-B"}), (alpha, {"FIXTURE-A", "FIXTURE-KNOWN"})):
+            result = app.call_tool("lingxing_product_search", {"query": "Display"}, actor)
+            matches = result["data"]["matches"]
+            self.assertEqual({asin for row in matches for asin in row["asins"]}, expected)
+            self.assertNotIn("catalog_row_count", result["meta"])
+            self.assertNotIn("unverified", json.dumps(matches))
+            self.assertEqual(result["meta"]["page_count"], 0)
+        for phrase in ("Unknown quote marker", "Invalid quote marker", "unverified conflicting title", "unverified summary title"):
+            self.assertEqual(app.call_tool("lingxing_product_search", {"query": phrase}, alpha)["data"]["matches"], [])
+        fixture.paged_post_detailed.assert_called_once()
+
+        def revoke_during_search(**kwargs):
+            fixture.accounts[0]["seller"] = "Second Shop"
+            self.assertTrue(sync.refresh())
+            return {"data": fixture.sellers}
+
+        service.seller_lists.side_effect = revoke_during_search
+        with self.assertRaisesRegex(LingxingConfigError, "权限在调用期间收窄"):
+            app.call_tool("lingxing_product_search", {"query": "Display"}, alpha)
+        fixture.paged_post_detailed.assert_called_once()
+
+    def test_multi_channel_revocation_stops_the_next_derived_request(self) -> None:
+        fixture = ERPScopeFixture()
+        sync = ERPScopeRefresh(fixture, {11})
+        self.assertTrue(sync.refresh())
+        client = LingxingOpenAPIClient(app_id="fixture", app_secret="fixture")
+        app = LingxingMCPApplication(service=LingxingOpenAPIService(client=client), erp_scope=sync)
+        upstream = MagicMock()
+        response = upstream.__enter__.return_value
+        response.read.return_value = json.dumps({"code": 0, "data": {"total": 1, "records": [
+            {"sid": 101, "amazon_order_id": "fixture-order", "seller_fulfillment_order_id": "fixture-seller-order"},
+        ]}}).encode()
+        response.info.return_value = {}
+        response.geturl.return_value = "https://example.invalid/fixtures"
+
+        def finish_wait(endpoint):
+            if endpoint.endswith("/productInformation"):
+                fixture.accounts[0]["seller"] = "Second Shop"
+                self.assertTrue(sync.refresh())
+
+        with patch.object(client, "_apply_rate_limit", side_effect=finish_wait), patch.object(
+            client, "_build_public_query", side_effect=lambda params: {"access_token": "fixture"},
+        ), patch("lib.lingxing_openapi.client.urllib.request.urlopen", return_value=upstream) as send:
+            payload = self.http_tool_call(app, self.http_auth("operations"), "lingxing_multi_channel_orders", {
+                "sids": [101], "start_date": "2026-12-08", "end_date": "2026-12-08", "include_product_detail": True,
+            })
+        send.assert_called_once()
+        error = payload["result"]["structuredContent"]["error"]
+        self.assertEqual(error.get("code"), "erp_scope_changed", error["message"])
+        self.assertNotIn("fixture-order", json.dumps(payload))
+
+    def test_daily_rollup_validates_explicit_profile_and_fails_closed_on_expiry(self) -> None:
+        fixture = ERPScopeFixture()
+        fixture.ads.append({"sid": 101, "profile_id": 903, "status": 1})
+        clock = [0.]
+        sync = ERPScopeRefresh(fixture, {11}, clock=lambda: clock[0])
+        self.assertTrue(sync.refresh())
+        app = LingxingMCPApplication(service=fixture, erp_scope=sync)
+        fixture.asin_ads_daily_rollup = Mock(return_value={"data": []})
+        member = AuthMatch("multi", "operator-fixture", "", "operations", 11)
+        self.assertIn("profile_id", app.tools["lingxing_asin_ads_daily_rollup"].input_schema["properties"])
+        name = "lingxing_asin_ads_daily_rollup"
+        args = {"sid": 101, "asin": "fixture", "start_date": "2026-12-08", "end_date": "2026-12-08"}
+        with self.assertRaisesRegex(LingxingConfigError, "无权访问广告 Profile"):
+            app.call_tool(name, {**args, "profile_id": 903}, member)
+        self.assertTrue(sync.refresh_profiles())
+        app.call_tool(name, {**args, "profile_id": 903}, member)
+        self.assertEqual(fixture.asin_ads_daily_rollup.call_args.kwargs["profile_id"], 903)
+        with self.assertRaisesRegex(LingxingConfigError, "不属于指定店铺"):
+            app.call_tool(name, {**args, "profile_id": 902}, member)
+        with self.assertRaisesRegex(LingxingConfigError, "无权访问广告 Profile"):
+            app.call_tool(name, {**args, "profile_id": 999}, member)
+        with self.assertRaisesRegex(LingxingConfigError, "无法唯一确定"):
+            app.call_tool(name, args, member)
+        app.call_tool(name, {**args, "sid": 102}, member)
+        self.assertEqual(fixture.asin_ads_daily_rollup.call_args.kwargs["profile_id"], 902)
+        clock[0] = 899.
+        self.assertTrue(sync.refresh())
+        clock[0] = 900.
+        with self.assertRaisesRegex(LingxingConfigError, "无权访问广告 Profile"):
+            app.call_tool(name, {**args, "profile_id": 903}, member)
+        self.assertEqual(fixture.asin_ads_daily_rollup.call_count, 2)
 
     def test_background_refresh_rejects_revoked_store_for_both_roles_without_reconnect(self) -> None:
         fixture = ERPScopeFixture()

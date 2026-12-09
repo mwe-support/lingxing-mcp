@@ -1,6 +1,6 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-12-09 11:41:11
+Generated: 2026-12-09 14:53:06
 Source: LingxingMCPApplication built-in role defaults
 Registered tools: 114
 
@@ -186,7 +186,7 @@ Registered tools: 114
 | 52 | `lingxing_ads_update_sp_product_ads` | `manual` | `manual` | product_ads | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/manage/putSpProductAds，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 修改 SP 广告商品启用/暂停状态，单次最多 1000 个；默认 dry_run，不确认不执行。 |
 | 53 | `lingxing_ads_update_sp_target` | `manual` | `manual` | targeting_clauses | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/manage/putSpTarget，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 修改 SP 商品投放，支持启停和竞价；默认 dry_run，不确认不执行。 |
 | 54 | `lingxing_amazon_listing` | `endpoint_spec` | `source` | sid, search_value | search_field, exact_search, store_type, listing_update_start_time, listing_update_end_time | `/erp/sc/data/mws/listing` | 限流：endpoint /erp/sc/data/mws/listing，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊 Listing，可按 MSKU、ASIN 或本地 SKU 搜索，返回 fulfillment_channel_type 配送方式以及 FBA/FBM 库存字段。 |
-| 55 | `lingxing_asin_ads_daily_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | attribution_policy | `Manual` | 限流：聚合工具，涉及 6 个 endpoint；最严格为 /basicOpen/baseData/account/list 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 ASIN 汇总每日广告指标，采用 balanced 归因。 |
+| 55 | `lingxing_asin_ads_daily_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | profile_id, attribution_policy | `Manual` | 限流：聚合工具，涉及 6 个 endpoint；最严格为 /basicOpen/baseData/account/list 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 ASIN 汇总每日广告指标，采用 balanced 归因。店铺有多个可用 Profile 时，请指定 profile_id。 |
 | 56 | `lingxing_asin_daily_lists` | `manual` | `manual` | sid, event_date, metric_type | asin_type | `Manual` | 限流：endpoint /erp/sc/data/sales_report/asinDailyLists，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺、日期和指标类型拉取 AsinDailyLists。 |
 | 57 | `lingxing_asin_product_snapshot` | `manual` | `manual` | sid, asins | start_date, end_date | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /basicOpen/openapi/storage/fbaWarehouseDetail 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按店铺 sid 查询 1 到 50 个 ASIN 的产品快照，返回产品名、采购成本、前台售价、FBA 实时库存、产品表现销量 volume 和产品链接。单个 ASIN 也使用 asins 数组传入，例如 ["B0..."]；超过 50 个时客户端 Agent 应自行按 50 个一批拆分并串行调用。 |
 | 58 | `lingxing_asin_weekly_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | profile_id | `Manual` | 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/sales_report/sales 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按周汇总 ASIN 的总销量、广告指标和促销标签。 |
@@ -2779,13 +2779,13 @@ Registered tools: 114
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 按 ASIN 汇总每日广告指标，采用 balanced 归因。
+- Description: 按 ASIN 汇总每日广告指标，采用 balanced 归因。店铺有多个可用 Profile 时，请指定 profile_id。
 - Endpoint: `Manual`
 - Docs path: `None`
 - Rate-limit endpoints: /basicOpen/baseData/account/list, /pb/openapi/newad/hsaProductAds, /pb/openapi/newad/spProductAdReports, /pb/openapi/newad/sdProductAdReports, /pb/openapi/newad/hsaPurchasedAsinReports, /pb/openapi/newad/listHsaProductAdReport
 - Rate limit: 限流：聚合工具，涉及 6 个 endpoint；最严格为 /basicOpen/baseData/account/list 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。
 - Required args: sid, asin, start_date, end_date
-- Optional args: attribution_policy
+- Optional args: profile_id, attribution_policy
 - Input schema:
 
 ```json
@@ -2794,6 +2794,10 @@ Registered tools: 114
   "properties": {
     "sid": {
       "type": "integer"
+    },
+    "profile_id": {
+      "type": "integer",
+      "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"
     },
     "asin": {
       "type": "string"

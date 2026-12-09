@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -235,7 +236,7 @@ class FakeClient:
             return {
                 "code": 0,
                 "data": {
-                    "list": [{"sellerSku": "MSKU-1", "totalCurrencyAmount": "$-3.20"}],
+                    "list": [{"sid": "101", "sellerSku": "MSKU-1", "totalCurrencyAmount": "$-3.20"}],
                     "totalCurrencyAmounts": "$-3.20",
                 },
             }
@@ -330,7 +331,8 @@ class LingxingServiceTests(unittest.TestCase):
         self.assertEqual(result["data"]["matches"][0]["asins"], ["B0AD43"])
         self.assertEqual(result["data"]["matches"][1]["asins"], ["B0LED"])
         self.assertEqual(result["meta"]["selected_store_count"], 1)
-        self.assertEqual(result["meta"]["catalog_row_count"], 3)
+        self.assertNotIn("catalog_row_count", result["meta"])
+        self.assertEqual(result["meta"]["page_count"], 0)
 
         fuzzy_rows = [
             {"local_name": "360 Photo Booth经典款", "item_name": "360 Photo Booth", "sku": "SKU-360", "asins": [{"asin": "B0360", "sid": 101}], "sids": [101]},
@@ -688,6 +690,56 @@ class LingxingServiceTests(unittest.TestCase):
         self.assertEqual(row["ad_orders"], 5.0)
         self.assertEqual(row["ad_sales"], 60.0)
         self.assertEqual(row["ad_units"], 7.0)
+
+    def test_multi_channel_orders_exclude_unverified_orders_and_detail_payloads(self) -> None:
+        from lib.lingxing_openapi.multi_channel_orders import (
+            MCF_LOGISTICS_ENDPOINT, MCF_ORDER_LIST_ENDPOINT, MCF_PRODUCT_ENDPOINT,
+            MCF_RETURN_ENDPOINT, MCF_TRANSACTION_ENDPOINT, MultiChannelOrderQuery,
+        )
+
+        order = {"sid": "0101", "amazon_order_id": "fixture-order", "seller_fulfillment_order_id": "fixture-seller"}
+        other = {**order, "sid": 202, "amazon_order_id": "UNVERIFIED-ORDER-FIXTURE"}
+        missing = {"amazon_order_id": "MISSING-SID-FIXTURE", "seller_fulfillment_order_id": "fixture-missing"}
+        wrong_nested_sid = {**order, "shipment_info": [{"packages": [{"shipItems": [{"sid": 202, "title": "PRIVATE-NESTED-FIXTURE"}]}]}]}
+        valid = {**order, "listing_detail_info": [{"asin": "FIXTURE-ITEM"}]}
+        for include_details in (False, True):
+            for invalid_transaction in ({"sid": 202}, {"sid": "unknown"}, {}, {"sid": 101, "amazonOrderId": "other-order"}):
+                with self.subTest(include_details=include_details, invalid_transaction=invalid_transaction):
+                    def upstream(path, body):
+                        if path == MCF_ORDER_LIST_ENDPOINT:
+                            self.assertEqual(body["sids"], [101])
+                            return {"data": {"records": [order, other, missing], "total": 9}}
+                        if path in (MCF_PRODUCT_ENDPOINT, MCF_LOGISTICS_ENDPOINT, MCF_RETURN_ENDPOINT):
+                            self.assertEqual(body["order_info"], [{"sid": 101, "seller_fulfillment_order_id": "fixture-seller"}])
+                            if path == MCF_LOGISTICS_ENDPOINT:
+                                return {"data": [wrong_nested_sid]}
+                            if path == MCF_RETURN_ENDPOINT:
+                                return {"data": [{**order, "amazon_order_id": "WRONG-DETAIL-ORDER-FIXTURE"}]}
+                            return {"data": [valid, {**other, "marker": "WRONG-DETAIL-STORE-FIXTURE"}]}
+                        self.assertEqual(path, MCF_TRANSACTION_ENDPOINT)
+                        self.assertEqual(body, {"sid": 101, "amazonOrderId": "fixture-order"})
+                        return {"data": {"list": [{"sid": 101}, invalid_transaction], "totalCurrencyAmounts": "UNVERIFIED-TOTAL-FIXTURE"}}
+
+                    with patch.object(self.service.client, "post_json", side_effect=upstream) as post:
+                        result = self.service.multi_channel_orders(MultiChannelOrderQuery(
+                            sids=[101], start_date="2026-06-20", end_date="2026-06-20", max_records=3,
+                            include_product_detail=include_details, include_logistics_detail=include_details,
+                            include_transaction_detail=include_details, include_return_detail=include_details,
+                        ))
+                    self.assertEqual(post.call_count, 5 if include_details else 1)
+                    self.assertIsNone(result["data"]["total"])
+                    self.assertEqual(result["data"]["count"], 1)
+                    record = result["data"]["records"][0]
+                    self.assertEqual(record["sid"], 101)
+                    if include_details:
+                        self.assertEqual(record["product_detail"], valid)
+                        for field in ("logistics_detail", "return_detail", "transaction_detail"):
+                            self.assertIsNone(record[field])
+                    for marker in (
+                        "UNVERIFIED-ORDER-FIXTURE", "MISSING-SID-FIXTURE", "PRIVATE-NESTED-FIXTURE",
+                        "WRONG-DETAIL-ORDER-FIXTURE", "WRONG-DETAIL-STORE-FIXTURE", "UNVERIFIED-TOTAL-FIXTURE",
+                    ):
+                        self.assertNotIn(marker, json.dumps(result))
 
     def test_smoke_check_includes_extended_read_only_surfaces(self) -> None:
         result = self.service.smoke_check(sid=101, site_date="2026-03-20")

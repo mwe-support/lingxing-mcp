@@ -1258,11 +1258,12 @@ class LingxingMCPApplication:
             ),
             "lingxing_asin_ads_daily_rollup": ToolDefinition(
                 name="lingxing_asin_ads_daily_rollup",
-                description="按 ASIN 汇总每日广告指标，采用 balanced 归因。",
+                description="按 ASIN 汇总每日广告指标，采用 balanced 归因。店铺有多个可用 Profile 时，请指定 profile_id。",
                 input_schema={
                     "type": "object",
                     "properties": {
                         "sid": {"type": "integer"},
+                        "profile_id": {"type": "integer", "description": "可选广告 Profile ID，受限账号必须与店铺匹配。"},
                         "asin": {"type": "string"},
                         "start_date": {"type": "string"},
                         "end_date": {"type": "string"},

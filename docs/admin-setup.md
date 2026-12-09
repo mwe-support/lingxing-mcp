@@ -143,6 +143,8 @@ Role notes:
 
 Order details and local product costs remain shared after the member check. FBA shipment access belongs to the operations role, while report export is available to both roles; ERP scope does not add tools to a role that did not already have them.
 
+Product search reuses the shared catalog but validates each returned ASIN and price/name source against the selected SID scope; unverified records do not participate in matching. Multi-channel orders validate each list row before requesting details and verify returned detail ownership. If transaction rows do not match the requested store, the entire transaction detail and its total are withheld. Advertising smoke checks with a revoked or expired Profile withhold the result. ASIN daily and weekly advertising rollups accept an explicit `profile_id` when needed to choose between authorized Profiles for a store.
+
 ---
 
 ## 第 6 步：做最小验证

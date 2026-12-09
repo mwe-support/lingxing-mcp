@@ -18,6 +18,7 @@ from .client import DEFAULT_TOKEN_CACHE, LingxingOpenAPIClient, DownloadedFile, 
 from .endpoint_specs import ENDPOINT_SPECS_BY_NAME, EndpointSpec
 from .errors import LingxingClientError, LingxingConfigError
 from .multi_channel_orders import MultiChannelOrderQuery, query_multi_channel_orders
+from .store_scope import record_sid
 from .fba_shipments import query_fba_shipments
 from .promotions import (
     active_promotions_for_target,
@@ -402,7 +403,7 @@ class LingxingOpenAPIService:
                 endpoint=endpoint,
                 page_count=0,
                 warnings=["没有符合国家、店铺或启用状态筛选条件的店铺。"],
-                extra_meta={"selected_store_count": 0, "catalog_row_count": 0, "limit": normalized_limit},
+                extra_meta={"selected_store_count": 0, "limit": normalized_limit},
             )
         if len(available) > PRODUCT_SEARCH_MAX_STORES:
             raise LingxingConfigError(f"product_search supports at most {PRODUCT_SEARCH_MAX_STORES} stores per call")
@@ -443,22 +444,37 @@ class LingxingOpenAPIService:
         field_weights = {"local_name": 5, "item_name": 4}
         matches: list[dict[str, Any]] = []
         for row in page.rows:
-            row_sid_values = {int(value) for value in (row.get("sids") or []) if str(value).isdigit()}
-            if row_sid_values and row_sid_values.isdisjoint(selected_sids):
+            if not isinstance(row, dict) or not isinstance(row.get("sids"), list):
+                continue
+            row_sids = {record_sid(value) for value in row["sids"]}
+            if None in row_sids or not (owned_sids := row_sids & selected_sids):
+                continue
+            raw_prices = row.get("price_list")
+            raw_asins = row.get("asins")
+            if raw_prices is None:
+                raw_prices = []
+            if not isinstance(raw_prices, list) or not isinstance(raw_asins, list):
                 continue
             price_list = [
-                item for item in (row.get("price_list") or [])
-                if isinstance(item, dict) and (not str(item.get("sid") or "").isdigit() or int(item["sid"]) in selected_sids)
+                item for item in raw_prices
+                if isinstance(item, dict) and record_sid(item.get("sid")) in owned_sids
             ]
             asin_rows = [
-                item for item in (row.get("asins") or [])
-                if isinstance(item, dict) and (not str(item.get("sid") or "").isdigit() or int(item["sid"]) in selected_sids)
+                item for item in raw_asins
+                if isinstance(item, dict) and record_sid(item.get("sid")) in owned_sids
             ]
             asins = sorted({str(item.get("asin") or "").strip().upper() for item in asin_rows if str(item.get("asin") or "").strip()})
             if not asins:
                 continue
-            local_names = [str(row.get("local_name") or "").strip()] + [str(item.get("local_name") or "").strip() for item in price_list]
-            item_names = [str(row.get("item_name") or "").strip()]
+            local_names = [str(item.get("local_name") or "").strip() for item in price_list]
+            item_names = []
+            # The summary name/title may describe any store represented by this row.
+            if row_sids <= selected_sids and all(
+                isinstance(item, dict) and record_sid(item.get("sid")) in row_sids
+                for group in (raw_prices, raw_asins) for item in group
+            ):
+                local_names.insert(0, str(row.get("local_name") or "").strip())
+                item_names.append(str(row.get("item_name") or "").strip())
             values_by_field = {
                 "local_name": local_names,
                 "item_name": item_names,
@@ -480,10 +496,8 @@ class LingxingOpenAPIService:
             if len(matched_terms) == len(search_terms):
                 score += 2
 
-            row_sids = row_sid_values.intersection(selected_sids)
-            row_sids.update(int(item["sid"]) for item in asin_rows if str(item.get("sid") or "").isdigit())
-            row_sids.update(int(item["sid"]) for item in price_list if str(item.get("sid") or "").isdigit())
-            row_stores = [stores_by_sid[sid] for sid in sorted(row_sids) if sid in stores_by_sid]
+            matched_sids = {int(item["sid"]) for item in asin_rows if str(item.get("asin") or "").strip()}
+            row_stores = [stores_by_sid[sid] for sid in sorted(matched_sids)]
             matches.append(
                 {
                     "score": score,
@@ -518,13 +532,11 @@ class LingxingOpenAPIService:
                 "matches": public_matches,
             },
             endpoint=endpoint,
-            page_count=page.page_count,
+            page_count=0,
             warnings=warnings,
             date_range=f"{start_date.isoformat()}~{end_date.isoformat()}",
             extra_meta={
                 "selected_store_count": len(selected),
-                "catalog_row_count": len(page.rows),
-                "catalog_cache_hit": cache_hit,
                 "country_codes": sorted(country_filter),
                 "sids": sorted(sid_filter),
                 "store_names": _listify_strings(store_names),
@@ -2812,7 +2824,7 @@ class LingxingOpenAPIService:
                 ad_profile_id = next(iter(ad_profiles), None)
                 sample_counts["ad_accounts"] = len(ad_profiles)
             except LingxingClientError as exc:
-                warnings.append(f"ad_accounts 烟测失败: {exc.message}")
+                warnings.append("广告账号烟测失败。" if check_ad_profile is not None else f"ad_accounts 烟测失败: {exc.message}")
 
         if ad_profile_id is not None:
             for tool_name, count_key, ok_key in (
@@ -2835,6 +2847,8 @@ class LingxingOpenAPIService:
                     else:
                         sb_purchased_asin_report_ok = result["ok"]
                 except LingxingClientError as exc:
+                    if check_ad_profile is not None:
+                        check_ad_profile(ad_profile_id)
                     warnings.append(f"{tool_name} 烟测失败: {exc.message}")
         else:
             warnings.append("未找到广告 profile_id，跳过广告报表烟测。")
@@ -2867,6 +2881,8 @@ class LingxingOpenAPIService:
                 warnings.append(f"{tool_name} 烟测失败: {exc.message}")
 
         if check_ad_profile is not None:
+            if ad_profile_id is not None:
+                check_ad_profile(ad_profile_id)
             still_authorized = []
             for profile in ad_profiles:
                 try:
@@ -2876,10 +2892,6 @@ class LingxingOpenAPIService:
                 still_authorized.append(profile)
             if "ad_accounts" in sample_counts:
                 sample_counts["ad_accounts"] = len(still_authorized)
-            if ad_profile_id not in still_authorized:
-                sp_product_ad_report_ok = sd_product_ad_report_ok = sb_purchased_asin_report_ok = False
-                for key in ("sp_product_ad_report", "sd_product_ad_report", "sb_purchased_asin_report"):
-                    sample_counts.pop(key, None)
 
         data = {
             "sid": sid_value,
