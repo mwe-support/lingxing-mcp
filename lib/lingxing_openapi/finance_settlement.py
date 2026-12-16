@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .client import check_openapi_request_budget, openapi_request_budget
 from .erp_scope import _catalog_rows, _id, _name, _rows, _store_names
@@ -22,6 +22,7 @@ TOOL_NAME = "lingxing_multiplatform_settlement_profit"
 PROFIT_ENDPOINT = "/basicOpen/finance/settlement/profitList"
 CATALOG_ENDPOINT = "/pb/mp/shop/v2/getSellerList"
 PLATFORMS = {"tiktok": "10011", "shopify": "10002", "walmart": "10008"}
+ORDER_DETAIL_PLATFORMS = {**PLATFORMS, "ebay": "10003", "aliexpress": "10005"}
 CATALOG_INTERVAL = 600
 ACCOUNT_MAX_AGE = 600
 CATALOG_MAX_AGE = 900
@@ -128,7 +129,7 @@ class FinanceSettlementScope:
         for row in rows:
             platform = str(_id(row["platform_code"]))
             # Other platforms participate in name uniqueness, even when their IDs use another format.
-            key = (platform, _store_id(row["store_id"]) if platform in PLATFORMS.values() else str(row["store_id"]))
+            key = (platform, _store_id(row["store_id"]) if platform in ORDER_DETAIL_PLATFORMS.values() else str(row["store_id"]))
             label = _name(row["store_name"])
             if not label or key in items:
                 raise ValueError("Invalid or duplicate platform shop")
@@ -143,7 +144,7 @@ class FinanceSettlementScope:
             items[key] = (label, usable)
         return {
             key: label for key, (label, usable) in items.items()
-            if usable and counts[label] == 1 and label not in ambiguous and key[0] in PLATFORMS.values()
+            if usable and counts[label] == 1 and label not in ambiguous and key[0] in ORDER_DETAIL_PLATFORMS.values()
         }
 
     def refresh_directory(self, *, raise_on_failure: bool = False) -> bool:
@@ -172,7 +173,7 @@ class FinanceSettlementScope:
         names: set[str] = set()
         for entry in _rows(manifest["stores"]):
             platform = str(entry["platform_code"])
-            if platform not in PLATFORMS.values():
+            if platform not in ORDER_DETAIL_PLATFORMS.values():
                 raise ValueError("Unexpected settlement platform")
             key = (platform, _store_id(entry["store_id"]))
             label = _name(entry["store_name"])
@@ -202,11 +203,13 @@ class FinanceSettlementScope:
             }
 
 
-def request_scope(arguments: dict[str, Any]) -> tuple[StoreKey, dict[str, Any]]:
+def request_scope(
+    arguments: dict[str, Any], *, platforms: Mapping[str, str] = PLATFORMS,
+) -> tuple[StoreKey, dict[str, Any]]:
     try:
         if not isinstance(arguments, dict) or set(arguments) != set(SCHEMA["required"]):
             raise ValueError("Invalid request fields")
-        platform = PLATFORMS[arguments["platform"]]
+        platform = platforms[arguments["platform"]]
         if not isinstance(arguments["store_id"], str):
             raise ValueError("Expected string identifier")
         store = _store_id(arguments["store_id"])

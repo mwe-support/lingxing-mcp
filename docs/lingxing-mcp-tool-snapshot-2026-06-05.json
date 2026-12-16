@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-16 15:25:50",
+  "generated_at": "2026-12-16 15:51:11",
   "source": "LingxingMCPApplication built-in role defaults",
   "tool_count": 116,
   "roles": {
@@ -5375,7 +5375,9 @@
             "enum": [
               "tiktok",
               "shopify",
-              "walmart"
+              "walmart",
+              "ebay",
+              "aliexpress"
             ],
             "description": "读取时使用的单一平台。"
           },
@@ -5422,7 +5424,9 @@
                   "enum": [
                     "tiktok",
                     "shopify",
-                    "walmart"
+                    "walmart",
+                    "ebay",
+                    "aliexpress"
                   ]
                 },
                 "store_id": {

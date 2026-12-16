@@ -1384,7 +1384,10 @@ class LingxingMCPApplication:
             or tool_name not in self.role_tool_names.get("finance", ())
         ):
             return set()
-        return self.finance_settlement_scope.allowed(match.lingxing_uid)
+        shops = self.finance_settlement_scope.allowed(match.lingxing_uid)
+        if tool_name == finance_settlement.TOOL_NAME:
+            return {key for key in shops if key[0] in finance_settlement.PLATFORMS.values()}
+        return shops
 
     def _call_finance_settlement(self, arguments: dict[str, Any], match: AuthMatch | None) -> dict[str, Any]:
         denied = LingxingConfigError("结算利润访问受限。", code="finance_settlement_denied")
@@ -2147,10 +2150,10 @@ def create_http_server(
     selected_platforms = {part.strip() for part in os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS", "").split(",") if part.strip()}
     if (
         application.finance_settlement_scope is not None and spool and selected_platforms
-        and selected_platforms.issubset(finance_settlement.PLATFORMS)
+        and selected_platforms.issubset(finance_settlement.ORDER_DETAIL_PLATFORMS)
         and os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED") == "1"
     ):
-        codes = {finance_settlement.PLATFORMS[name] for name in selected_platforms}
+        codes = {finance_settlement.ORDER_DETAIL_PLATFORMS[name] for name in selected_platforms}
         try:
             application.finance_orders = finance_orders.FinanceOrderDetails(
                 application.service.client,

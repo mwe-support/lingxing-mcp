@@ -4,7 +4,7 @@
 
 | 操作 | 参数与结果 |
 | --- | --- |
-| `query` | 指定 `platform`（`tiktok`、`shopify`、`walmart`）、`store_id`（字符串）、`start_date`、`end_date`，按结算日期最多 31 天。可传 `page_size`（默认 20，最多 50）。续页只传 `action=query` 和 `cursor`，游标有效期 15 分钟。 |
+| `query` | 指定 `platform`（`tiktok`、`shopify`、`walmart`、`ebay`、`aliexpress`）、`store_id`（字符串）、`start_date`、`end_date`，按结算日期最多 31 天。可传 `page_size`（默认 20，最多 50）。续页只传 `action=query` 和 `cursor`，游标有效期 15 分钟。 |
 | `export` | 指定日期，`scope=stores` 加 `stores=[{platform,store_id},...]`，或明确 `scope=all_authorized`。服务端按平台和每批最多 20 家店铺分页，最多 2 万行、25 MiB，超限或无法核对完整性不生成文件。 |
 | `status` | 指定 `job_id`。完成后返回记录数、平台、同源下载路径和到期时间，不返回逐条明细 JSON。 |
 
@@ -18,7 +18,7 @@ python scripts/download_mcp_finance_order_export.py JOB_ID --output settlement-o
 
 `POST /basicOpen/finance/settlement/profitList` 固定 `summaryField="1"`、`queryMode=2`、`dateRangeType=0`。验证逐行店铺范围、日期、币种和行标识；同单多个合法结算行及无订单号费用行均保留。查询只返回核心白名单字段；Excel 按提供的 ERP 订单样表排列 51 列与双层表头，不含买家信息和原始响应。金额保留上游符号、原币种及可用精度，订单号和 MSKU ID 按文本写入。多页导出复核行数、重复行、首尾页变化；不承诺上游时点冻结。
 
-2026 年 11 月的核对覆盖三平台 15 家店铺和 729 条结算行。订单 API 按行核对 ERP 订单导出的交易类型、日期、币种、订单、商品信息和 40 个金额/数量/比率字段；在 ERP 显示精度上相符。AliExpress、eBay 不在此次上线范围。不要用店铺汇总的利润或采购成本倒推订单金额，尤其是已观察到两种 ERP 视图口径不一致的 TikTok 店铺。
+2026 年 11 月的核对覆盖五平台 17 家店铺和 857 条结算行：原三平台 729 行，eBay 88 行，AliExpress 40 行。订单 API 按行核对 ERP 订单导出的交易类型、日期、币种、订单、商品信息和 40 个金额/数量/比率字段，在 ERP 显示精度上相符。AliExpress 使用实测通过的 `10005`，不含其他托管模式，也不回退旧接口。不要用店铺汇总的利润或采购成本倒推订单金额。现有店铺汇总仍只支持 TikTok、Shopify、Walmart。
 
 读取、排队、分页发送、发布和下载都会检查 ERP 授权；文件绑定发起 MCP 成员、ERP UID 与全部店铺范围。同 UID 的另一个成员不能下载。授权丢失时拒绝后续发送或下载；已下载到客户端的文件不能撤回。日志不记录明细、凭据、下载路径或作业号。
 
@@ -29,3 +29,5 @@ python scripts/download_mcp_finance_order_export.py JOB_ID --output settlement-o
 3. 生产服务同时具备已核验的多平台目录授权后，才配置 `LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED=1`、`LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS`（只填已验收的平台名称，以逗号分隔）及 `LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL`（服务可写但其他用户不可访问的 systemd 运行目录，重启时清理）。未通过门槛保持开关关闭。
 
 服务器配置示例见 [systemd drop-in](../mcp-servers/lingxing-openapi/deploy/finance-order-details.service.conf.example)。停用该 drop-in 并重启服务可关闭订单工具，不影响现有店铺汇总。既有账户、不含订单工具的角色和生产角色覆盖配置均不需要修改。
+
+扩展平台时，用 `scripts/prepare_finance_settlement_catalog.py --extend-existing <原身份文件> --platform ebay --platform aliexpress --output <新暂存文件>` 生成候选目录。复核原身份均未修改，另存为 `/etc/lingxing-mcp/finance-settlement-order-v2-shops.json`，随已验收代码通过订单 drop-in 切换；保留原身份文件供回退。目录不会为任何账号新增 ERP 店铺授权。

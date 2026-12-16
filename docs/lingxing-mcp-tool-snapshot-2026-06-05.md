@@ -1,6 +1,6 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-12-16 15:25:50
+Generated: 2026-12-16 15:51:11
 Source: LingxingMCPApplication built-in role defaults
 Registered tools: 116
 
@@ -4010,7 +4010,9 @@ These lists show built-in eligibility. The [finance settlement summary](finance-
       "enum": [
         "tiktok",
         "shopify",
-        "walmart"
+        "walmart",
+        "ebay",
+        "aliexpress"
       ],
       "description": "读取时使用的单一平台。"
     },
@@ -4057,7 +4059,9 @@ These lists show built-in eligibility. The [finance settlement summary](finance-
             "enum": [
               "tiktok",
               "shopify",
-              "walmart"
+              "walmart",
+              "ebay",
+              "aliexpress"
             ]
           },
           "store_id": {

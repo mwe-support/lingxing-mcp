@@ -19,7 +19,9 @@ from lib.lingxing_openapi.client import LingxingOpenAPIClient
 from lib.lingxing_openapi.erp_scope import ERPScopeRefresh
 from lib.lingxing_openapi.errors import LingxingConfigError, LingxingRequestError
 from lib.lingxing_openapi.finance_order_details import TOOL_NAME, FinanceOrderDetails
+from lib.lingxing_openapi.finance_settlement import TOOL_NAME as SUMMARY_TOOL, request_scope
 from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server
+from scripts.prepare_finance_settlement_catalog import merge_catalog
 
 STORE = "110001234567890123"
 SHOP = ("10011", STORE)
@@ -99,6 +101,51 @@ class FinanceOrderDetailsTests(unittest.TestCase):
                 self.engine.query(OWNER, QUERY)
         self.client.post_json.return_value = response([], None)
         self.assertEqual(self.engine.query(OWNER, QUERY)["items"], [])
+
+    def test_ebay_and_aliexpress_use_order_platform_codes_and_store_scope(self):
+        for platform, code, currency in (("ebay", "10003", "USD"), ("aliexpress", "10005", "CNY")):
+            with self.subTest(platform=platform):
+                args = {**QUERY, "platform": platform}
+                self.client.post_json.reset_mock()
+                with self.assertRaises(LingxingConfigError):
+                    self.engine.query(OWNER, args)
+                self.client.post_json.assert_not_called()
+                with self.assertRaises(LingxingConfigError):
+                    request_scope({key: value for key, value in args.items() if key != "action"})
+                self.scope.add((code, STORE))
+                self.client.post_json.return_value = response([dict(row(), platformCode=code, currency=currency)], 1)
+                item = self.engine.query(OWNER, args)["items"][0]
+                self.assertEqual((item["platform_code"], item["currency"]), (code, currency))
+                sent = self.client.post_json.call_args.args[1]
+                self.assertEqual((sent["platformCodes"], sent["sids"], sent["queryMode"]), ([code], [STORE], 2))
+
+    def test_export_new_platforms_separately_in_original_currencies(self):
+        shops = [("ebay", "10003", "USD"), ("aliexpress", "10005", "CNY")]
+        self.scope.update((code, STORE) for _, code, _ in shops)
+        self.client.post_json.side_effect = [
+            response([dict(row(), platformCode=code, currency=currency, platformName=name)], 1)
+            for name, code, currency in shops
+        ]
+        job = self.engine.submit(OWNER, {
+            **EXPORT, "scope": "stores", "stores": [{"platform": name, "store_id": STORE} for name, _, _ in shops],
+        })
+        status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["row_count"], status["platforms"]), ("ready", 2, ["aliexpress", "ebay"]))
+        self.assertEqual([sent.args[1]["platformCodes"] for sent in self.client.post_json.call_args_list], [["10003"], ["10005"]])
+        with zipfile.ZipFile(self.engine.download(OWNER, job["job_id"])) as workbook:
+            xml = workbook.read("xl/worksheets/sheet1.xml").decode()
+        self.assertIn(">USD</t>", xml)
+        self.assertIn(">CNY</t>", xml)
+
+    def test_catalog_extension_keeps_old_pins_and_rejects_name_transfer(self):
+        old = {SHOP: "old"}
+        newest = {("10003", "3"): "name 3", ("10005", "5"): "name 5", SHOP: "not allowed to replace old"}
+        combined = merge_catalog(old, newest, {"10003", "10005"})
+        self.assertEqual(combined, {**old, ("10003", "3"): "name 3", ("10005", "5"): "name 5"})
+        with self.assertRaises(ValueError):
+            merge_catalog(old, {("10005", "5"): "old"}, {"10005"})
+        with self.assertRaises(ValueError):
+            merge_catalog(old, newest, {"10011", "10003"})
 
     def test_query_rechecks_scope_after_response(self):
         def respond(*args, **kwargs):
@@ -262,3 +309,10 @@ class FinanceOrderDetailsTests(unittest.TestCase):
                 self.assertIn(TOOL_NAME, {t["name"] for t in app.list_tools(OWNER)})
                 app.finance_settlement_scope.allowed.return_value = {SHOP}
                 self.assertNotIn(TOOL_NAME, {t["name"] for t in app.list_tools(OWNER)})
+        app.finance_settlement_scope.allowed.return_value = {("10003", "8"), ("10005", "9")}
+        with patch.dict(os.environ, {**settings, "LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS": "ebay,aliexpress"}):
+            with create_http_server("127.0.0.1", 0, app=app, bearer_token="TEST-BOOTSTRAP"):
+                tools = {t["name"] for t in app.list_tools(OWNER)}
+                self.assertIn(TOOL_NAME, tools)
+                self.assertNotIn(SUMMARY_TOOL, tools)
+                self.assertEqual(app.finance_orders.allowed(OWNER), {("10003", "8"), ("10005", "9")})

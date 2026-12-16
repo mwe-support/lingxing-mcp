@@ -2,5 +2,6 @@
 RuntimeDirectory=lingxing-mcp-finance-orders
 RuntimeDirectoryMode=0700
 Environment=LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED=1
-Environment=LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS=tiktok,shopify,walmart
+Environment=LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS=tiktok,shopify,walmart,ebay,aliexpress
 Environment=LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL=/run/lingxing-mcp-finance-orders
+Environment=LINGXING_MCP_FINANCE_SETTLEMENT_PINS_FILE=/etc/lingxing-mcp/finance-settlement-order-v2-shops.json

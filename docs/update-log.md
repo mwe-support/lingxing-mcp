@@ -2,6 +2,13 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-16: eBay and AliExpress Order Settlement Support
+
+- Added and removed tools: none. Expanded `lingxing_multiplatform_settlement_profit_order_details` query and Excel export with eBay (`10003`) and AliExpress (`10005`) via the same v2 settlement endpoint.
+- Built-in roles and production `LINGXING_MCP_ROLE_TOOLS` unchanged. The order tool remains finance-only; selected platform activation and per-member ERP shop constraints still apply. The separate settlement summary retains its original three-platform scope.
+- Read-only v2 order reconciliation matched ERP exports for eBay (88 rows) and AliExpress (40 rows) at workbook display precision. Identity catalog extension preserves previously pinned identities, rejects conflicting names, and is part of staged validation.
+- Validation: 159 offline tests and default role-policy checks passed. Existing summary scope, supported role counts and cross-member export download protection remain covered.
+
 ## 2026-12-16: Multiplatform Settlement Order Details and Excel
 
 - Added `lingxing_multiplatform_settlement_profit_order_details` for a bounded order-detail read or a complete background Excel export. Removed no tools.

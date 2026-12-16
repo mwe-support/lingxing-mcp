@@ -20,7 +20,7 @@ from typing import Any, Callable
 from .auth import AuthMatch
 from .client import check_openapi_request_budget, openapi_request_budget, openapi_request_guard
 from .errors import LingxingConfigError, LingxingRequestError, scoped_erp_error_view
-from .finance_settlement import PLATFORMS, PROFIT_ENDPOINT, StoreKey, _amount, _id, _store_id, request_scope
+from .finance_settlement import ORDER_DETAIL_PLATFORMS, PROFIT_ENDPOINT, StoreKey, _amount, _id, _store_id, request_scope
 from .xlsx_export import write_records_xlsx
 from .xlsx_profiles import MULTIPLATFORM_ORDER_METRICS
 
@@ -37,7 +37,7 @@ STORES_PER_BATCH = 20
 JOB_TTL = 86_400
 JOB_BUDGET = 900
 CURSOR_TTL = 900
-_PLATFORM_NAMES = {v: k for k, v in PLATFORMS.items()}
+_PLATFORM_NAMES = {v: k for k, v in ORDER_DETAIL_PLATFORMS.items()}
 _JOB_ID = re.compile(r"[a-f0-9]{32}")
 _PUBLIC_TEXT = {
     "platform_order_no": "platformOrderNo", "order_item_no": "orderItemNo", "transaction_type": "transactionType",
@@ -53,7 +53,7 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "action": {"type": "string", "enum": ["query", "export", "status"], "description": "读取一页、提交 Excel 导出或查进度。"},
-        "platform": {"type": "string", "enum": list(PLATFORMS), "description": "读取时使用的单一平台。"},
+        "platform": {"type": "string", "enum": list(ORDER_DETAIL_PLATFORMS), "description": "读取时使用的单一平台。"},
         "store_id": {"type": "string", "description": "读取时指定获授权的多平台店铺 ID；不是 Amazon SID。"},
         "start_date": {"type": "string", "format": "date", "description": "结算开始日。"},
         "end_date": {"type": "string", "format": "date", "description": "结算结束日，含首尾最多 31 天。"},
@@ -62,7 +62,7 @@ SCHEMA = {
         "scope": {"type": "string", "enum": ["stores", "all_authorized"], "description": "导出指定店铺或当前全部获授权店铺。"},
         "stores": {
             "type": "array", "items": {
-                "type": "object", "properties": {"platform": {"type": "string", "enum": list(PLATFORMS)}, "store_id": {"type": "string"}},
+                "type": "object", "properties": {"platform": {"type": "string", "enum": list(ORDER_DETAIL_PLATFORMS)}, "store_id": {"type": "string"}},
                 "required": ["platform", "store_id"], "additionalProperties": False,
             }, "minItems": 1, "maxItems": MAX_SCOPE_STORES, "description": "导出的已授权平台和店铺列表。",
         },
@@ -203,7 +203,10 @@ class FinanceOrderDetails:
 
     @staticmethod
     def _filters(arguments: dict[str, Any]) -> tuple[StoreKey, str, str]:
-        key, body = request_scope({k: arguments.get(k) for k in ("platform", "store_id", "start_date", "end_date")})
+        key, body = request_scope(
+            {k: arguments.get(k) for k in ("platform", "store_id", "start_date", "end_date")},
+            platforms=ORDER_DETAIL_PLATFORMS,
+        )
         return key, body["startDate"], body["endDate"]
 
     def query(self, member: AuthMatch, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -244,7 +247,7 @@ class FinanceOrderDetails:
                 raise invalid()
             try:
                 stores = tuple(sorted({
-                    (PLATFORMS[r["platform"]], _store_id(r["store_id"])) for r in source
+                    (ORDER_DETAIL_PLATFORMS[r["platform"]], _store_id(r["store_id"])) for r in source
                     if isinstance(r, dict) and set(r) == {"platform", "store_id"} and isinstance(r["store_id"], str)
                 }))
                 if len(stores) != len(source):
