@@ -35,6 +35,7 @@ def row(i: int = 1) -> dict:
     return {
         "platformCode": "10011", "storeId": STORE, "uniqueId": str(i), "platformOrderNo": "000123",
         "orderItemNo": "000567", "settlementTime": "2026-11-02", "transactionType": "退款" if i % 2 == 0 else "销售",
+        "platformName": "TikTok", "storeName": "Test Shop", "mskuId": "1234567890123456789",
         "currency": "USD", "localSku": "=FAKEFORMULA()", "buyerAddress": "PRIVATE_ONLY",
         "profitItems": {"salesAmount": Decimal("-0.123456789012345678"), "profit": "1.25", "profitMargin": "12.50%"},
     }
@@ -69,6 +70,7 @@ class FinanceOrderDetailsTests(unittest.TestCase):
         self.client.post_json.side_effect = [response([row(1)], 2), response([row(2)], 2)]
         first = self.engine.query(OWNER, {**QUERY, "page_size": 1})
         self.assertEqual(first["items"][0]["platform_order_no"], "000123")
+        self.assertEqual(first["items"][0]["order_item_no"], "000567")
         self.assertEqual(first["items"][0]["sales_amount"], "-0.123456789012345678")
         self.assertNotIn("PRIVATE_ONLY", json.dumps(first))
         self.assertNotIn("msku", first["items"][0])
@@ -126,8 +128,13 @@ class FinanceOrderDetailsTests(unittest.TestCase):
         self.assertEqual((status["download_path"], status["download_job_header"]), ("/mcp", "X-Mcp-Export-Job"))
         with zipfile.ZipFile(self.engine.download(OWNER, job["job_id"])) as workbook:
             xml = workbook.read("xl/worksheets/sheet1.xml").decode()
-        for value in ("000123", "000567", "-0.123456789012345678", "退款", "=FAKEFORMULA()"):
+            styles = workbook.read("xl/styles.xml").decode()
+        for value in ("000123", "1234567890123456789", "-0.123456789012345678", "退款", "=FAKEFORMULA()"):
             self.assertIn(value, xml)
+        for markup in ('ref="A1:AY4"', 'ref="A1:K1"', 'ref="AX1:AY1"', 'r="N3" s="6"><v>0.1250</v>'):
+            self.assertIn(markup, xml)
+        self.assertIn('formatCode="0.00%;-0.00%"', styles)
+        self.assertNotIn(">000567</t>", xml)
         self.assertNotIn("<f>", xml)
         self.assertNotIn("PRIVATE_ONLY", xml)
         self.assertEqual(xml.count(">000123</t>"), 2)
@@ -153,7 +160,7 @@ class FinanceOrderDetailsTests(unittest.TestCase):
         self.assertEqual((status["status"], status["row_count"]), ("ready", 0))
         path = self.engine.download(OWNER, job["job_id"])
         with zipfile.ZipFile(path) as workbook:
-            self.assertIn("平台订单号", workbook.read("xl/worksheets/sheet1.xml").decode())
+            self.assertIn("平台订单", workbook.read("xl/worksheets/sheet1.xml").decode())
         self.client.post_json.return_value = response([row(1), row(2)], 2)
         with patch("lib.lingxing_openapi.finance_order_details.MAX_ROWS", 1):
             job = self.engine.submit(OWNER, EXPORT)

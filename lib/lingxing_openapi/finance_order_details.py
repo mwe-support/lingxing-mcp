@@ -22,6 +22,7 @@ from .client import check_openapi_request_budget, openapi_request_budget, openap
 from .errors import LingxingConfigError, LingxingRequestError, scoped_erp_error_view
 from .finance_settlement import PLATFORMS, PROFIT_ENDPOINT, StoreKey, _amount, _id, _store_id, request_scope
 from .xlsx_export import write_records_xlsx
+from .xlsx_profiles import MULTIPLATFORM_ORDER_METRICS
 
 TOOL_NAME = "lingxing_multiplatform_settlement_profit_order_details"
 DOWNLOAD_PATH = "/mcp"
@@ -39,11 +40,8 @@ _PLATFORM_NAMES = {v: k for k, v in PLATFORMS.items()}
 _JOB_ID = re.compile(r"[a-f0-9]{32}")
 _PUBLIC_TEXT = {
     "platform_order_no": "platformOrderNo", "order_item_no": "orderItemNo", "transaction_type": "transactionType",
-    "local_sku": "localSku", "msku": "msku",
-}
-_MONEY = {
-    "sales_amount": "salesAmount", "settlement_amount": "platformSettlement", "profit": "profit",
-    "platform_commission": "platformCommission", "platform_delivery_fee": "platformDeliveryFee", "product_cost": "productCost",
+    "local_sku": "localSku", "msku": "msku", "msku_id": "mskuId", "product_name": "productName", "cost_source": "costSource",
+    "platform_name": "platformName", "store_name": "storeName",
 }
 _QUERY_FIELDS = {
     "platform_code", "store_id", "platform_order_no", "order_item_no", "transaction_type", "settlement_date", "currency",
@@ -131,8 +129,8 @@ def _page(client: Any, stores: tuple[StoreKey, ...], start: str, end: str, page:
             normalized.append({
                 "platform_code": key[0], "store_id": key[1], "settlement_date": transaction_date, "currency": currency,
                 "_row_id": uid, **{k: _txt(row.get(v)) for k, v in _PUBLIC_TEXT.items()},
-                **{k: _amount(profit.get(v)) for k, v in _MONEY.items()},
-                "profit_margin_percent": _amount(profit.get("profitMargin"), percentage=True),
+                **{k: _amount(profit.get(v), percentage=k == "profit_margin_percent")
+                   for _, k, v in MULTIPLATFORM_ORDER_METRICS},
             })
         return expected, normalized
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):

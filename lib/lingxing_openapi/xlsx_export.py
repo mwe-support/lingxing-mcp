@@ -71,18 +71,32 @@ def _write_sheet(
     *,
     number_formats: list[str | None] | None = None,
     group_header: str | None = None,
+    column_groups: tuple[tuple[str, int], ...] = (),
+    column_widths: list[int | None] | None = None,
     merge_order_columns: int = 0,
     web_export_layout: bool = False,
 ) -> None:
-    header_row = 2 if group_header else 1
+    grouped_headers: list[tuple[int, str]] = []
+    header_row = 2 if group_header or column_groups else 1
     first_data_row = header_row + 1
     last_column = _column_name(max(1, len(headers)))
     last_row = max(header_row, len(flattened_rows) + header_row)
-    style_by_format = {"integer": 2, "decimal2": 3, "decimal4": 4}
+    style_by_format = {"integer": 2, "decimal2": 3, "decimal4": 4, "erp_decimal2": 5, "percent2": 6}
     formats = number_formats or [None] * len(headers)
     merge_ranges: list[str] = []
     if group_header:
+        grouped_headers.append((1, group_header))
         merge_ranges.append(f"A1:{last_column}1")
+    if column_groups:
+        if group_header or any(size < 1 for _, size in column_groups) or sum(size for _, size in column_groups) != len(headers):
+            raise ValueError("Invalid worksheet column groups")
+        start = 1
+        for title, size in column_groups:
+            grouped_headers.append((start, title))
+            end = start + size - 1
+            if end > start:
+                merge_ranges.append(f"{_column_name(start)}1:{_column_name(end)}1")
+            start = end + 1
     if merge_order_columns and flattened_rows:
         group_start = 0
         while group_start < len(flattened_rows):
@@ -110,15 +124,17 @@ def _write_sheet(
             stream.write(b'<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>')
         stream.write(b'<cols>')
         for column_index in range(1, len(headers) + 1):
-            width = "20.7109375" if column_index == 1 else "13"
+            specified = column_widths[column_index - 1] if column_widths else None
+            width = specified or ("20.7109375" if column_index == 1 else "13")
             stream.write(
                 f'<col min="{column_index}" max="{column_index}" width="{width}" customWidth="1"/>'.encode("utf-8")
             )
         stream.write(b'</cols>')
         stream.write(b"<sheetData>")
-        if group_header:
+        if grouped_headers:
             stream.write(b'<row r="1">')
-            stream.write(_cell_xml("A1", group_header, 1).encode("utf-8"))
+            for column_index, title in grouped_headers:
+                stream.write(_cell_xml(f"{_column_name(column_index)}1", title, 1).encode("utf-8"))
             stream.write(b"</row>")
         stream.write(f'<row r="{header_row}">'.encode("utf-8"))
         for column_index, header in enumerate(headers, 1):
@@ -152,10 +168,12 @@ def _styles_xml() -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-        '<numFmts count="3">'
+        '<numFmts count="5">'
         '<numFmt numFmtId="164" formatCode="#,##0;-#,##0"/>'
         '<numFmt numFmtId="165" formatCode="#,##0.00;-#,##0.00"/>'
         '<numFmt numFmtId="166" formatCode="#,##0.0000;-#,##0.0000"/>'
+        '<numFmt numFmtId="167" formatCode="0.00;-0.00"/>'
+        '<numFmt numFmtId="168" formatCode="0.00%;-0.00%"/>'
         '</numFmts>'
         '<fonts count="2">'
         '<font><sz val="11"/><name val="Calibri"/></font>'
@@ -165,13 +183,15 @@ def _styles_xml() -> str:
         '<fill><patternFill patternType="gray125"/></fill></fills>'
         '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
         '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
-        '<cellXfs count="5">'
+        '<cellXfs count="7">'
         '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
         '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1">'
         '<alignment horizontal="center" vertical="center"/></xf>'
         '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
         '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
         '<xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+        '<xf numFmtId="167" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+        '<xf numFmtId="168" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
         '</cellXfs>'
         '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
         '</styleSheet>'
@@ -249,6 +269,8 @@ def write_records_xlsx(
             headers,
             number_formats=number_formats,
             group_header=export_profile.group_header if export_profile else None,
+            column_groups=export_profile.column_groups if export_profile else (),
+            column_widths=[column.width for column in export_profile.columns] if export_profile else None,
             merge_order_columns=export_profile.merge_order_columns if export_profile else 0,
             web_export_layout=export_profile is not None,
         )

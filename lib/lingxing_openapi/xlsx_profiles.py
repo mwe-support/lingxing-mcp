@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable
 class ExportColumn:
     header: str
     number_format: str | None = None
+    width: int | None = None
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class ExportProfile:
     group_header: str | None = None
     merge_order_columns: int = 0
     unavailable_columns: tuple[str, ...] = ()
+    column_groups: tuple[tuple[str, int], ...] = ()
 
 
 _COUNTRY_NAMES = {
@@ -488,29 +490,66 @@ OUTBOUND_COLUMNS = tuple(
 )
 
 MULTIPLATFORM_ORDER_FIELDS = (
-    ("平台代码", "platform_code"), ("店铺 ID", "store_id"), ("平台订单号", "platform_order_no"),
-    ("平台子单号", "order_item_no"), ("结算日期", "settlement_date"), ("交易类型", "transaction_type"),
-    ("本地 SKU", "local_sku"), ("MSKU", "msku"), ("币种", "currency"), ("销售额", "sales_amount"),
-    ("平台佣金", "platform_commission"), ("平台配送费", "platform_delivery_fee"), ("商品成本", "product_cost"),
-    ("平台结算", "settlement_amount"), ("利润", "profit"), ("利润率 (%)", "profit_margin_percent"),
+    ("平台", "platform_name"), ("店铺", "store_name"), ("交易类型", "transaction_type"),
+    ("结算时间", "settlement_date"), ("币种", "currency"), ("平台订单", "platform_order_no"), ("MSKU", "msku"),
+    ("MSKU ID", "msku_id"), ("品名", "product_name"), ("系统SKU", "local_sku"), ("成本来源", "cost_source"),
 )
 
+MULTIPLATFORM_ORDER_METRICS = (
+    ("平台结算", "settlement_amount", "platformSettlement"), ("利润", "profit", "profit"),
+    ("利润率", "profit_margin_percent", "profitMargin"), ("销量", "sales_volume", "salesVolume"),
+    ("退款量", "refund_volume", "refundVolume"), ("退货量", "return_volume", "returnVolume"),
+    ("补发量", "reshipment_volume", "reshipmentVolume"), ("手工加购量", "manual_add_volume", "manualAddVolume"),
+    ("销售额", "sales_amount", "salesAmount"), ("促销折扣", "promotion_discount", "promotionDiscount"),
+    ("买家运费", "buyer_freight", "buyerFreight"), ("平台补贴", "platform_subsidy", "platformSubsidy"),
+    ("运费补贴", "freight_subsidy", "freightSubsidy"), ("其他收入", "other_income", "otherIncome"),
+    ("销售收益", "sales_revenue", "salesRevenue"), ("收入退款", "income_refund", "incomeRefund"),
+    ("买家支付税费", "buyer_tax", "buyerTax"), ("平台扣税", "platform_tax", "platformTax"),
+    ("平台佣金", "platform_commission", "platformCommission"), ("平台服务费", "platform_service_fee", "platformServiceFee"),
+    ("平台赔付", "platform_compensation", "platformCompensation"), ("平台罚款", "platform_penalty", "platformPenalty"),
+    ("平台其他费", "platform_other_fee", "platformOtherFee"), ("平台调整费", "platform_adjustment_fee", "platformAdjustmentFee"),
+    ("费用退款", "fee_refund", "feeRefund"), ("平台配送费", "platform_delivery_fee", "platformDeliveryFee"),
+    ("三方配送费", "third_party_delivery_fee", "thirdPartyDeliveryFee"), ("仓储费", "storage_fee", "storageFee"),
+    ("其他仓储物流费", "other_logistics_fee", "otherLogisticsFee"), ("物流赔付", "logistics_compensation", "logisticsCompensation"),
+    ("多渠道物流费", "multi_channel_logistics_fee", "multiChannelLogisticsFee"),
+    ("广告费", "advertising_fee", "advertisingFee"), ("联盟营销", "affiliate_marketing_fee", "affiliateMarketingFee"),
+    ("其他推广费", "other_promotion_fee", "otherPromotionFee"), ("采购成本", "product_cost", "productCost"),
+    ("头程费用", "first_leg_cost", "firstLegCost"), ("其他成本", "other_cost", "otherCost"),
+    ("成本小计", "cost_subtotal", "costSubtotal"), ("汇兑损益", "exchange_gain_loss", "exchangeGainLoss"),
+    ("站外推广费", "custom_promotion_fee", "customPromotionFee"),
+)
+
+_MULTIPLATFORM_ORDER_COLUMNS = (
+    *(ExportColumn(header, width=width) for (header, _), width in zip(
+        MULTIPLATFORM_ORDER_FIELDS, (20, 20, 20, 20, 20, 28, 60, 26, 42, 30, 20), strict=True,
+    )),
+    *(ExportColumn(header, "percent2" if key == "profit_margin_percent" else "erp_decimal2", width=20)
+      for header, key, _ in MULTIPLATFORM_ORDER_METRICS),
+)
 
 def _multiplatform_order_rows(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{
-        header: (
-            Decimal(record[key]) if i >= 9 and record.get(key) is not None else record.get(key)
-        )
-        for i, (header, key) in enumerate(MULTIPLATFORM_ORDER_FIELDS)
-    } for record in records]
+    def amount(record: dict[str, Any], key: str) -> Decimal | None:
+        raw = record.get(key)
+        if raw is None:
+            return None
+        value = Decimal(raw)
+        return value.scaleb(-2) if key == "profit_margin_percent" else value
+
+    return [
+        {**{header: record.get(key) for header, key in MULTIPLATFORM_ORDER_FIELDS},
+         **{header: amount(record, key) for header, key, _ in MULTIPLATFORM_ORDER_METRICS}}
+        for record in records
+    ]
 
 
 EXPORT_PROFILES = {
     "multiplatform_settlement_order_details": ExportProfile(
         name="multiplatform_settlement_order_details",
-        sheet_name="结算利润订单明细",
-        columns=tuple(ExportColumn(header) for header, _ in MULTIPLATFORM_ORDER_FIELDS),
+        sheet_name="sheet1",
+        columns=_MULTIPLATFORM_ORDER_COLUMNS,
         prepare_rows=_multiplatform_order_rows,
+        column_groups=(("基础信息", 11), ("利润", 3), ("销售汇总", 5), ("平台收入", 8), ("税费", 2),
+                       ("平台费用", 7), ("仓储物流费", 6), ("运营推广费", 3), ("成本", 4), ("自定义费用", 2)),
     ),
     "shipment_settlement": ExportProfile(
         name="shipment_settlement",

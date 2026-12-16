@@ -2,11 +2,12 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
-## 2026-12-16: Multiplatform Settlement Order Details and Excel (Disabled)
+## 2026-12-16: Multiplatform Settlement Order Details and Excel
 
 - Added `lingxing_multiplatform_settlement_profit_order_details` for a bounded order-detail read or a complete background Excel export. Removed no tools.
-- Built-in role eligibility: finance +1, only when enabled with verified ERP shop scope; operations, minimal and other roles unchanged. No change to production overrides, service configuration or the existing settlement summary.
-- See the [request, artifact and release contract](finance-settlement-order-details.md). API samples verified the order/detail mode shape on TikTok, Shopify and Walmart. ERP web-export reconciliation and production activation have not been performed.
+- Built-in role eligibility: finance +1, only when enabled with verified ERP shop scope; operations, minimal and other roles unchanged. The existing summary and production role overrides are unchanged; the order tool has its own systemd drop-in and platform list.
+- See the [request, artifact and release contract](finance-settlement-order-details.md). The ERP order workbook defines 51 columns and two header rows. Order API reconciliation matched 729 rows over 15 TikTok, Shopify and Walmart shops at workbook display precision; AliExpress and eBay are outside this release.
+- Validation: 156 offline tests plus default role-policy checks passed. Deployment acceptance additionally checks authenticated workbook download on the existing public `/mcp` route.
 
 ## 2026-12-16: Finance Multiplatform Settlement Profit
 
