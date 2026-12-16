@@ -2,6 +2,14 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-16: Finance Multiplatform Settlement Profit
+
+- Added: `lingxing_multiplatform_settlement_profit` (read-only store summary). Removed: none.
+- Built-in role eligibility: `finance +1`, visible only to active HTTP finance members with verified ERP store grants and when explicitly enabled. `operations`, `minimal`, other roles, and default visible tool counts are unchanged. No change to the production `LINGXING_MCP_ROLE_TOOLS` override is needed.
+- MCP finance grants tool access. The actual store scope combines live ERP account grants and a complete multiplatform shop directory with tenant-specific identity pins. No separate member grant file is needed. Returns only verified single-store metrics in the original currency; no order detail, shared totals, partial replies, or exports.
+- See the [tool contract and release gates](finance-settlement-pilot.md). Read-only OpenAPI probes confirmed single-store response fields and two-store filtering in samples from TikTok, Shopify and Walmart. No ERP web export reconciliation was performed.
+- Validation: 145 offline tests and the default role-policy check passed. Local HTTP tool listings remained at finance 22 / operations 77 with the flag off; an eligible finance member received 23 tools with the flag on, while operations stayed at 77. The snapshot records 115 registered tools.
+
 ## 2026-12-09: Use Safe Error Codes in FBA Shipment Warnings
 
 - Added/removed tools and role allowlist changes: none. FBA detail warnings reuse the public ERP error code policy: bounded numeric codes and allowlisted local symbolic codes only. Unrecognized codes are omitted without changing the warning status, shipment summary or verified details.

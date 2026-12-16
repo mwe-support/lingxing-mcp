@@ -1,12 +1,14 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-12-09 14:53:06
+Generated: 2026-12-16 14:52:31
 Source: LingxingMCPApplication built-in role defaults
-Registered tools: 114
+Registered tools: 115
 
 ## Role Allowlists
 
-### finance (22)
+These lists show built-in eligibility. The [finance settlement tool](finance-settlement-pilot.md) is disabled by default and does not change the default visible tool counts.
+
+### finance (23)
 
 - `lingxing_exp_finance_report_seller`
 - `lingxing_fba_stock_aggregate`
@@ -15,6 +17,7 @@ Registered tools: 114
 - `lingxing_finance_report_asin`
 - `lingxing_health_check`
 - `lingxing_local_product_costs`
+- `lingxing_multiplatform_settlement_profit`
 - `lingxing_order_details`
 - `lingxing_profit_asin`
 - `lingxing_profit_report_order_list`
@@ -212,40 +215,41 @@ Registered tools: 114
 | 78 | `lingxing_local_products` | `endpoint_spec` | `product` | None | sku_list, sku_identifier_list, update_time_start, update_time_end, create_time_start, create_time_end | `/erp/sc/routing/data/local_inventory/productList` | 限流：endpoint /erp/sc/routing/data/local_inventory/productList，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按本地 SKU 或 SKU 标识查询领星本地产品列表，包含采购成本和供应商报价原始字段。 |
 | 79 | `lingxing_marketplaces` | `manual` | `manual` | None | None | `Manual` | 限流：endpoint /erp/sc/data/seller/allMarketplace，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 返回领星市场列表，并补充站点时区映射。 |
 | 80 | `lingxing_multi_channel_orders` | `manual` | `manual` | sids, start_date, end_date | date_type, order_status, amazon_order_id, seller_fulfillment_order_id, include_product_detail, include_logistics_detail, include_transaction_detail, include_return_detail, page_size, max_records | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /order/amzod/api/orderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 查询亚马逊多渠道订单列表，按店铺 sid、日期范围和订单状态过滤；可选补充商品、物流、交易明细、退换货详情。为避免领星默认拉取最近 6 个月，本工具强制要求 start_date/end_date。 |
-| 81 | `lingxing_order_details` | `manual` | `manual` | None | order_id, order_ids | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/mws/orderDetail 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按亚马逊订单号查询订单详情，支持单个或多个订单号；多个订单号会按领星接口上限每 200 个自动分批请求。 |
-| 82 | `lingxing_order_lists` | `manual` | `manual` | sid, start_date, end_date | date_type | `Manual` | 限流：endpoint /erp/sc/data/mws/orders，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺与时间窗口拉取订单列表 Orderlists，并自动合并分页。 |
-| 83 | `lingxing_product_performance` | `endpoint_spec` | `source` | sid, start_date, end_date | search_field, search_value, summary_field, mid, currency_code, is_recently_enum, purchase_status, sort_field, sort_type | `/bd/productPerformance/openApi/asinList` | 限流：endpoint /bd/productPerformance/openApi/asinList，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 产品表现汇总，可按 ASIN / 父ASIN / MSKU 查询浏览、会话、广告和销量指标。 |
-| 84 | `lingxing_product_search` | `manual` | `manual` | query | country_codes, sids, store_names, limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按领星中文品名关键词模糊筛选 ASIN。query 支持用斜杠、空格或逗号分隔多个词，例如 广告机/LED；兼容大小写、空格和短修饰词差异。可按国家代码、店铺 SID 或店铺名缩小范围。服务端批量读取启用店铺产品目录并完成匹配，只返回相关度最高的候选。 |
-| 85 | `lingxing_profit_asin` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/asin/list` | 限流：endpoint /bd/profit/statistics/open/asin/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | ASIN 维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天。 |
-| 86 | `lingxing_profit_parent_asin` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/parent/asin/list` | 限流：endpoint /bd/profit/statistics/open/parent/asin/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 父 ASIN 维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天。 |
-| 87 | `lingxing_profit_report_order_list` | `endpoint_spec` | `profit_report_order` | start_date, end_date | search_date_field, sids, mids, fee_type, listing_owner, currency_code, search_field, search_value, sort_field, sort_type, settlement_status, fund_transfer_status, account_type, fulfillment, product_developer_uids, order_status, gmt_modified_start_date, gmt_modified_end_date, response_mode, preview_limit | `/basicOpen/finance/profitReport/order/transcation/list` | 限流：endpoint /basicOpen/finance/profitReport/order/transcation/list，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询利润报表订单 Transaction 视图；order_status=Deferred 时结束日期必须为今天。默认摘要，full 仅供 Excel 导出器；fee_type→eventSource，listing_owner→principalUids。 |
-| 88 | `lingxing_profit_seller` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/seller/list` | 限流：endpoint /bd/profit/statistics/open/seller/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 店铺维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天；按月查询请使用结算利润报表。 |
-| 89 | `lingxing_promotion_coupon` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/coupon/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取优惠券活动列表，并补充 coupon.amount_off / coupon.percent_off 标签。 |
-| 90 | `lingxing_promotion_listing` | `manual` | `manual` | sid, site_date, start_time, end_time | status, product_status, promotion_category | `Manual` | 限流：endpoint /basicOpen/promotion/listingList，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取 promotionListingList，用于判断 ASIN 在某个日期窗口是否命中促销。 |
-| 91 | `lingxing_promotion_manage` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/manage/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取管理促销列表，并归类 buy_one_get_one / purchase_discount / fixed_price / social_media。 |
-| 92 | `lingxing_promotion_sec_kill` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/secKill/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取秒杀活动列表，并补充 best_deal / lightning_deal 标签。 |
-| 93 | `lingxing_promotion_vip_discount` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/vipDiscount/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取会员折扣/价格折扣列表，并归类 prime_exclusive / all_customers。 |
-| 94 | `lingxing_rate_limit_policy` | `manual` | `manual` | None | tool_name | `Manual` | 限流：本工具不直接调用领星业务 OpenAPI，或仅返回本地网关策略；客户端可并发调用，但不应把它作为业务查询循环。 | 返回当前 MCP 工具到领星 OpenAPI endpoint 的限流政策，供客户端 agent 在调用前按 endpoint 自主排队。 |
-| 95 | `lingxing_refund_orders` | `endpoint_spec` | `source` | sid, start_date, end_date | date_type | `/erp/sc/data/mws_report/refundOrders` | 限流：endpoint /erp/sc/data/mws_report/refundOrders，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询 FBA customer returns 报表，返回 FBA 退货订单源表原始数据。 |
-| 96 | `lingxing_replenishment_asin_info` | `endpoint_spec` | `replenishment_info` | sid, asin | mode | `/erp/sc/routing/fbaSug/asin/getInfo` | 限流：endpoint /erp/sc/routing/fbaSug/asin/getInfo，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议 ASIN 明细。 |
-| 97 | `lingxing_replenishment_summary` | `endpoint_spec` | `replenishment_summary` | sid | asin, mode | `/erp/sc/routing/restocking/analysis/getSummaryList` | 限流：endpoint /erp/sc/routing/restocking/analysis/getSummaryList，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议列表。 |
-| 98 | `lingxing_report_export_create` | `manual` | `manual` | sid, report_type | data_start_time, data_end_time, marketplace_ids, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/create/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。 |
-| 99 | `lingxing_report_export_download` | `manual` | `manual` | None | url, sid, task_id, report_document_id, region, seller_id | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /basicOpen/report/query/reportExportTask 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。 |
-| 100 | `lingxing_report_export_query` | `manual` | `manual` | task_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/query/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。 |
-| 101 | `lingxing_report_export_refresh_url` | `manual` | `manual` | report_document_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/amazonReportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。 |
-| 102 | `lingxing_resolve_daily_promotions` | `manual` | `manual` | sid, target_date | lookback_days | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /basicOpen/promotion/listingList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 输入 sid + target_date，汇总 listing 和各促销详情，输出 ASIN 当天命中的统一促销标签。 |
-| 103 | `lingxing_return_analysis` | `endpoint_spec` | `source` | startDate, endDate, asinType, dateType | mids, principalUid, searchField, searchValue, sortField, sortType, storeId | `/basicOpen/salesAnalysis/returnOrder/analysisLists` | 限流：endpoint /basicOpen/salesAnalysis/returnOrder/analysisLists，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询退货分析，按 MSKU / ASIN / 父 ASIN / SKU / SPU 等维度统计退货数量、退货件数、退货率和退货原因相关指标。 |
-| 104 | `lingxing_sales_outbound_orders` | `manual` | `manual` | start_date, end_date | sids, amazon_seller_ids, time_type, status, logistics_status, platform_order_numbers, system_order_numbers, outbound_order_numbers, response_mode, preview_limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 通过领星 OpenAPI 查询 ERP 销售出库单。可传 sids 或 amazon_seller_ids 定向查询；两者都不传时省略官方 sid_arr，一次 MCP 调用查询全部店铺，并按官方每页 200 条限制合并全部分页。默认 time_type=stock_delivered_at，按库存流水出库时间筛选。默认只返回摘要预览；生成 Excel 时由本地导出器使用 response_mode=full，避免把全量 JSON 放入模型上下文。 |
-| 105 | `lingxing_seller_lists` | `manual` | `manual` | None | status, marketplace | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 获取亚马逊店铺列表，返回 sid、店铺名、站点、时区等信息；可按状态或站点过滤。 |
-| 106 | `lingxing_shipment_settlement_report` | `manual` | `manual` | start_date, end_date | sids, amazon_seller_ids, time_type, country_codes, order_numbers, shipment_numbers, custom_numbers, mskus, skus, product_names, track_codes, fulfillment_type, response_mode, preview_limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 通过领星 OpenAPI 查询亚马逊发货与结算差异数据。可传 sids 或 amazon_seller_ids 定向查询；两者都不传时，一次 MCP 调用自动覆盖全部启用中的亚马逊店铺；服务端按站点分组请求，并按官方每页 1000 条限制合并全部分页，避免跨站点混合数组返回空结果。默认 time_type=04，按结算时间筛选。默认只返回摘要预览；生成 Excel 时由本地导出器使用 response_mode=full，避免把全量 JSON 放入模型上下文。 |
-| 107 | `lingxing_smoke_check` | `manual` | `manual` | None | sid, date | `Manual` | 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 SellerLists -> StoreSales -> Orderlists -> promotionListingList 做最小烟测。 |
-| 108 | `lingxing_source_all_orders` | `endpoint_spec` | `source` | sid, start_date, end_date | date_type | `/erp/sc/data/mws_report/allOrders` | 限流：endpoint /erp/sc/data/mws_report/allOrders，10 req/s，burst 10，来源 openapi_docs；该 endpoint 允许较高吞吐；客户端并发不应超过 burst=10，长期速率不应超过 10 req/s。 | 亚马逊源表所有订单。 |
-| 109 | `lingxing_source_daily_inventory` | `endpoint_spec` | `source` | sid, event_date | None | `/erp/sc/data/mws_report/dailyInventory` | 限流：endpoint /erp/sc/data/mws_report/dailyInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表每日库存（历史接口）：官方声明 2023-12-01 后不再更新，当前库存请使用库存分类账 summary 数据。 |
-| 110 | `lingxing_source_manage_inventory` | `endpoint_spec` | `source` | sid | None | `/erp/sc/data/mws_report/manageInventory` | 限流：endpoint /erp/sc/data/mws_report/manageInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表 FBA 库存。 |
-| 111 | `lingxing_source_reserved_inventory` | `endpoint_spec` | `source` | sid | None | `/erp/sc/data/mws_report/reservedInventory` | 限流：endpoint /erp/sc/data/mws_report/reservedInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表预留库存。 |
-| 112 | `lingxing_source_transaction` | `endpoint_spec` | `source` | sid, event_date | None | `/erp/sc/data/mws_report/transaction` | 限流：endpoint /erp/sc/data/mws_report/transaction，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表交易明细：官方标记即将下线，未公布日期；每月 3 日后可查上月数据，建议改用结算中心交易明细。 |
-| 113 | `lingxing_store_sales` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /erp/sc/data/sales_report/sales，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺和日期范围拉取 StoreSales，并自动合并分页。 |
-| 114 | `lingxing_voice_of_buyer` | `endpoint_spec` | `source` | None | fulfillment_channel, sids, pxc_health, search_field, search_value, return_badge | `/basicOpen/customerService/voiceOfBuyer/list` | 限流：endpoint /basicOpen/customerService/voiceOfBuyer/list，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询买家之声列表，返回 ASIN/MSKU/SKU 的满意度状况、不满意率、不满意订单数、订单总数、主要退货原因和退货标记。 |
+| 81 | `lingxing_multiplatform_settlement_profit` | `manual` | `manual` | platform, store_id, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/finance/settlement/profitList，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 财务按结算日期查询单个已获 ERP 授权的 TikTok、Shopify 或 Walmart 店铺的结算利润汇总。 |
+| 82 | `lingxing_order_details` | `manual` | `manual` | None | order_id, order_ids | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/mws/orderDetail 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按亚马逊订单号查询订单详情，支持单个或多个订单号；多个订单号会按领星接口上限每 200 个自动分批请求。 |
+| 83 | `lingxing_order_lists` | `manual` | `manual` | sid, start_date, end_date | date_type | `Manual` | 限流：endpoint /erp/sc/data/mws/orders，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺与时间窗口拉取订单列表 Orderlists，并自动合并分页。 |
+| 84 | `lingxing_product_performance` | `endpoint_spec` | `source` | sid, start_date, end_date | search_field, search_value, summary_field, mid, currency_code, is_recently_enum, purchase_status, sort_field, sort_type | `/bd/productPerformance/openApi/asinList` | 限流：endpoint /bd/productPerformance/openApi/asinList，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 产品表现汇总，可按 ASIN / 父ASIN / MSKU 查询浏览、会话、广告和销量指标。 |
+| 85 | `lingxing_product_search` | `manual` | `manual` | query | country_codes, sids, store_names, limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按领星中文品名关键词模糊筛选 ASIN。query 支持用斜杠、空格或逗号分隔多个词，例如 广告机/LED；兼容大小写、空格和短修饰词差异。可按国家代码、店铺 SID 或店铺名缩小范围。服务端批量读取启用店铺产品目录并完成匹配，只返回相关度最高的候选。 |
+| 86 | `lingxing_profit_asin` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/asin/list` | 限流：endpoint /bd/profit/statistics/open/asin/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | ASIN 维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天。 |
+| 87 | `lingxing_profit_parent_asin` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/parent/asin/list` | 限流：endpoint /bd/profit/statistics/open/parent/asin/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 父 ASIN 维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天。 |
+| 88 | `lingxing_profit_report_order_list` | `endpoint_spec` | `profit_report_order` | start_date, end_date | search_date_field, sids, mids, fee_type, listing_owner, currency_code, search_field, search_value, sort_field, sort_type, settlement_status, fund_transfer_status, account_type, fulfillment, product_developer_uids, order_status, gmt_modified_start_date, gmt_modified_end_date, response_mode, preview_limit | `/basicOpen/finance/profitReport/order/transcation/list` | 限流：endpoint /basicOpen/finance/profitReport/order/transcation/list，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询利润报表订单 Transaction 视图；order_status=Deferred 时结束日期必须为今天。默认摘要，full 仅供 Excel 导出器；fee_type→eventSource，listing_owner→principalUids。 |
+| 89 | `lingxing_profit_seller` | `endpoint_spec` | `profit` | sid, start_date, end_date | currency_code, search_value | `/bd/profit/statistics/open/seller/list` | 限流：endpoint /bd/profit/statistics/open/seller/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 店铺维度利润统计，日期格式 YYYY-MM-DD，起止时间跨度最多 7 天；按月查询请使用结算利润报表。 |
+| 90 | `lingxing_promotion_coupon` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/coupon/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取优惠券活动列表，并补充 coupon.amount_off / coupon.percent_off 标签。 |
+| 91 | `lingxing_promotion_listing` | `manual` | `manual` | sid, site_date, start_time, end_time | status, product_status, promotion_category | `Manual` | 限流：endpoint /basicOpen/promotion/listingList，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取 promotionListingList，用于判断 ASIN 在某个日期窗口是否命中促销。 |
+| 92 | `lingxing_promotion_manage` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/manage/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取管理促销列表，并归类 buy_one_get_one / purchase_discount / fixed_price / social_media。 |
+| 93 | `lingxing_promotion_sec_kill` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/secKill/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取秒杀活动列表，并补充 best_deal / lightning_deal 标签。 |
+| 94 | `lingxing_promotion_vip_discount` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /basicOpen/promotionalActivities/vipDiscount/list，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 拉取会员折扣/价格折扣列表，并归类 prime_exclusive / all_customers。 |
+| 95 | `lingxing_rate_limit_policy` | `manual` | `manual` | None | tool_name | `Manual` | 限流：本工具不直接调用领星业务 OpenAPI，或仅返回本地网关策略；客户端可并发调用，但不应把它作为业务查询循环。 | 返回当前 MCP 工具到领星 OpenAPI endpoint 的限流政策，供客户端 agent 在调用前按 endpoint 自主排队。 |
+| 96 | `lingxing_refund_orders` | `endpoint_spec` | `source` | sid, start_date, end_date | date_type | `/erp/sc/data/mws_report/refundOrders` | 限流：endpoint /erp/sc/data/mws_report/refundOrders，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询 FBA customer returns 报表，返回 FBA 退货订单源表原始数据。 |
+| 97 | `lingxing_replenishment_asin_info` | `endpoint_spec` | `replenishment_info` | sid, asin | mode | `/erp/sc/routing/fbaSug/asin/getInfo` | 限流：endpoint /erp/sc/routing/fbaSug/asin/getInfo，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议 ASIN 明细。 |
+| 98 | `lingxing_replenishment_summary` | `endpoint_spec` | `replenishment_summary` | sid | asin, mode | `/erp/sc/routing/restocking/analysis/getSummaryList` | 限流：endpoint /erp/sc/routing/restocking/analysis/getSummaryList，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 补货建议列表。 |
+| 99 | `lingxing_report_export_create` | `manual` | `manual` | sid, report_type | data_start_time, data_end_time, marketplace_ids, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/create/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 创建亚马逊报告导出任务。运营和财务成员需使用授权 SID，不得覆盖地区、卖家或站点；后续传回本工具返回的任务标识。 |
+| 100 | `lingxing_report_export_download` | `manual` | `manual` | None | url, sid, task_id, report_document_id, region, seller_id | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /basicOpen/report/query/reportExportTask 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 下载并解析亚马逊报告导出文件。运营和财务成员须用授权 SID 和任务或文档标识，不接受直接 URL。 |
+| 101 | `lingxing_report_export_query` | `manual` | `manual` | task_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/query/reportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊报告导出任务结果。运营和财务成员须传授权 SID 和该成员创建时返回的任务标识。 |
+| 102 | `lingxing_report_export_refresh_url` | `manual` | `manual` | report_document_id | sid, region, seller_id | `Manual` | 限流：endpoint /basicOpen/report/amazonReportExportTask，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 续期亚马逊报告下载链接。运营和财务成员须传授权 SID 和查询结果中的报告文档标识。 |
+| 103 | `lingxing_resolve_daily_promotions` | `manual` | `manual` | sid, target_date | lookback_days | `Manual` | 限流：聚合工具，涉及 5 个 endpoint；最严格为 /basicOpen/promotion/listingList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 输入 sid + target_date，汇总 listing 和各促销详情，输出 ASIN 当天命中的统一促销标签。 |
+| 104 | `lingxing_return_analysis` | `endpoint_spec` | `source` | startDate, endDate, asinType, dateType | mids, principalUid, searchField, searchValue, sortField, sortType, storeId | `/basicOpen/salesAnalysis/returnOrder/analysisLists` | 限流：endpoint /basicOpen/salesAnalysis/returnOrder/analysisLists，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询退货分析，按 MSKU / ASIN / 父 ASIN / SKU / SPU 等维度统计退货数量、退货件数、退货率和退货原因相关指标。 |
+| 105 | `lingxing_sales_outbound_orders` | `manual` | `manual` | start_date, end_date | sids, amazon_seller_ids, time_type, status, logistics_status, platform_order_numbers, system_order_numbers, outbound_order_numbers, response_mode, preview_limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 通过领星 OpenAPI 查询 ERP 销售出库单。可传 sids 或 amazon_seller_ids 定向查询；两者都不传时省略官方 sid_arr，一次 MCP 调用查询全部店铺，并按官方每页 200 条限制合并全部分页。默认 time_type=stock_delivered_at，按库存流水出库时间筛选。默认只返回摘要预览；生成 Excel 时由本地导出器使用 response_mode=full，避免把全量 JSON 放入模型上下文。 |
+| 106 | `lingxing_seller_lists` | `manual` | `manual` | None | status, marketplace | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 获取亚马逊店铺列表，返回 sid、店铺名、站点、时区等信息；可按状态或站点过滤。 |
+| 107 | `lingxing_shipment_settlement_report` | `manual` | `manual` | start_date, end_date | sids, amazon_seller_ids, time_type, country_codes, order_numbers, shipment_numbers, custom_numbers, mskus, skus, product_names, track_codes, fulfillment_type, response_mode, preview_limit | `Manual` | 限流：聚合工具，涉及 3 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 通过领星 OpenAPI 查询亚马逊发货与结算差异数据。可传 sids 或 amazon_seller_ids 定向查询；两者都不传时，一次 MCP 调用自动覆盖全部启用中的亚马逊店铺；服务端按站点分组请求，并按官方每页 1000 条限制合并全部分页，避免跨站点混合数组返回空结果。默认 time_type=04，按结算时间筛选。默认只返回摘要预览；生成 Excel 时由本地导出器使用 response_mode=full，避免把全量 JSON 放入模型上下文。 |
+| 108 | `lingxing_smoke_check` | `manual` | `manual` | None | sid, date | `Manual` | 限流：聚合工具，涉及 12 个 endpoint；最严格为 /erp/sc/data/seller/lists 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 SellerLists -> StoreSales -> Orderlists -> promotionListingList 做最小烟测。 |
+| 109 | `lingxing_source_all_orders` | `endpoint_spec` | `source` | sid, start_date, end_date | date_type | `/erp/sc/data/mws_report/allOrders` | 限流：endpoint /erp/sc/data/mws_report/allOrders，10 req/s，burst 10，来源 openapi_docs；该 endpoint 允许较高吞吐；客户端并发不应超过 burst=10，长期速率不应超过 10 req/s。 | 亚马逊源表所有订单。 |
+| 110 | `lingxing_source_daily_inventory` | `endpoint_spec` | `source` | sid, event_date | None | `/erp/sc/data/mws_report/dailyInventory` | 限流：endpoint /erp/sc/data/mws_report/dailyInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表每日库存（历史接口）：官方声明 2023-12-01 后不再更新，当前库存请使用库存分类账 summary 数据。 |
+| 111 | `lingxing_source_manage_inventory` | `endpoint_spec` | `source` | sid | None | `/erp/sc/data/mws_report/manageInventory` | 限流：endpoint /erp/sc/data/mws_report/manageInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表 FBA 库存。 |
+| 112 | `lingxing_source_reserved_inventory` | `endpoint_spec` | `source` | sid | None | `/erp/sc/data/mws_report/reservedInventory` | 限流：endpoint /erp/sc/data/mws_report/reservedInventory，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表预留库存。 |
+| 113 | `lingxing_source_transaction` | `endpoint_spec` | `source` | sid, event_date | None | `/erp/sc/data/mws_report/transaction` | 限流：endpoint /erp/sc/data/mws_report/transaction，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 亚马逊源表交易明细：官方标记即将下线，未公布日期；每月 3 日后可查上月数据，建议改用结算中心交易明细。 |
+| 114 | `lingxing_store_sales` | `manual` | `manual` | sid, start_date, end_date | None | `Manual` | 限流：endpoint /erp/sc/data/sales_report/sales，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺和日期范围拉取 StoreSales，并自动合并分页。 |
+| 115 | `lingxing_voice_of_buyer` | `endpoint_spec` | `source` | None | fulfillment_channel, sids, pxc_health, search_field, search_value, return_badge | `/basicOpen/customerService/voiceOfBuyer/list` | 限流：endpoint /basicOpen/customerService/voiceOfBuyer/list，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询买家之声列表，返回 ASIN/MSKU/SKU 的满意度状况、不满意率、不满意订单数、订单总数、主要退货原因和退货标记。 |
 
 ## Tool Details
 
@@ -3921,7 +3925,59 @@ Registered tools: 114
 }
 ```
 
-### 81. `lingxing_order_details`
+### 81. `lingxing_multiplatform_settlement_profit`
+
+- Origin: `manual`
+- Category: `manual`
+- Description: 财务按结算日期查询单个已获 ERP 授权的 TikTok、Shopify 或 Walmart 店铺的结算利润汇总。
+- Endpoint: `Manual`
+- Docs path: `None`
+- Rate-limit endpoints: /basicOpen/finance/settlement/profitList
+- Rate limit: 限流：endpoint /basicOpen/finance/settlement/profitList，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。
+- Required args: platform, store_id, start_date, end_date
+- Optional args: None
+- Input schema:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "platform": {
+      "type": "string",
+      "enum": [
+        "tiktok",
+        "shopify",
+        "walmart"
+      ],
+      "description": "多平台名称。"
+    },
+    "store_id": {
+      "type": "string",
+      "pattern": "[1-9][0-9]{0,29}",
+      "description": "已授权的多平台店铺 ID，必须传字符串；不是亚马逊 SID。"
+    },
+    "start_date": {
+      "type": "string",
+      "format": "date",
+      "description": "按结算日期筛选，含起始日。"
+    },
+    "end_date": {
+      "type": "string",
+      "format": "date",
+      "description": "按结算日期筛选，含结束日；最多 31 个自然日。"
+    }
+  },
+  "required": [
+    "platform",
+    "store_id",
+    "start_date",
+    "end_date"
+  ],
+  "additionalProperties": false
+}
+```
+
+### 82. `lingxing_order_details`
 
 - Origin: `manual`
 - Category: `manual`
@@ -3954,7 +4010,7 @@ Registered tools: 114
 }
 ```
 
-### 82. `lingxing_order_lists`
+### 83. `lingxing_order_lists`
 
 - Origin: `manual`
 - Category: `manual`
@@ -3993,7 +4049,7 @@ Registered tools: 114
 }
 ```
 
-### 83. `lingxing_product_performance`
+### 84. `lingxing_product_performance`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -4060,7 +4116,7 @@ Registered tools: 114
 }
 ```
 
-### 84. `lingxing_product_search`
+### 85. `lingxing_product_search`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4119,7 +4175,7 @@ Registered tools: 114
 }
 ```
 
-### 85. `lingxing_profit_asin`
+### 86. `lingxing_profit_asin`
 
 - Origin: `endpoint_spec`
 - Category: `profit`
@@ -4161,7 +4217,7 @@ Registered tools: 114
 }
 ```
 
-### 86. `lingxing_profit_parent_asin`
+### 87. `lingxing_profit_parent_asin`
 
 - Origin: `endpoint_spec`
 - Category: `profit`
@@ -4203,7 +4259,7 @@ Registered tools: 114
 }
 ```
 
-### 87. `lingxing_profit_report_order_list`
+### 88. `lingxing_profit_report_order_list`
 
 - Origin: `endpoint_spec`
 - Category: `profit_report_order`
@@ -4335,7 +4391,7 @@ Registered tools: 114
 }
 ```
 
-### 88. `lingxing_profit_seller`
+### 89. `lingxing_profit_seller`
 
 - Origin: `endpoint_spec`
 - Category: `profit`
@@ -4377,7 +4433,7 @@ Registered tools: 114
 }
 ```
 
-### 89. `lingxing_promotion_coupon`
+### 90. `lingxing_promotion_coupon`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4413,7 +4469,7 @@ Registered tools: 114
 }
 ```
 
-### 90. `lingxing_promotion_listing`
+### 91. `lingxing_promotion_listing`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4471,7 +4527,7 @@ Registered tools: 114
 }
 ```
 
-### 91. `lingxing_promotion_manage`
+### 92. `lingxing_promotion_manage`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4507,7 +4563,7 @@ Registered tools: 114
 }
 ```
 
-### 92. `lingxing_promotion_sec_kill`
+### 93. `lingxing_promotion_sec_kill`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4543,7 +4599,7 @@ Registered tools: 114
 }
 ```
 
-### 93. `lingxing_promotion_vip_discount`
+### 94. `lingxing_promotion_vip_discount`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4579,7 +4635,7 @@ Registered tools: 114
 }
 ```
 
-### 94. `lingxing_rate_limit_policy`
+### 95. `lingxing_rate_limit_policy`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4605,7 +4661,7 @@ Registered tools: 114
 }
 ```
 
-### 95. `lingxing_refund_orders`
+### 96. `lingxing_refund_orders`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -4644,7 +4700,7 @@ Registered tools: 114
 }
 ```
 
-### 96. `lingxing_replenishment_asin_info`
+### 97. `lingxing_replenishment_asin_info`
 
 - Origin: `endpoint_spec`
 - Category: `replenishment_info`
@@ -4679,7 +4735,7 @@ Registered tools: 114
 }
 ```
 
-### 97. `lingxing_replenishment_summary`
+### 98. `lingxing_replenishment_summary`
 
 - Origin: `endpoint_spec`
 - Category: `replenishment_summary`
@@ -4713,7 +4769,7 @@ Registered tools: 114
 }
 ```
 
-### 98. `lingxing_report_export_create`
+### 99. `lingxing_report_export_create`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4763,7 +4819,7 @@ Registered tools: 114
 }
 ```
 
-### 99. `lingxing_report_export_download`
+### 100. `lingxing_report_export_download`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4803,7 +4859,7 @@ Registered tools: 114
 }
 ```
 
-### 100. `lingxing_report_export_query`
+### 101. `lingxing_report_export_query`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4840,7 +4896,7 @@ Registered tools: 114
 }
 ```
 
-### 101. `lingxing_report_export_refresh_url`
+### 102. `lingxing_report_export_refresh_url`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4877,7 +4933,7 @@ Registered tools: 114
 }
 ```
 
-### 102. `lingxing_resolve_daily_promotions`
+### 103. `lingxing_resolve_daily_promotions`
 
 - Origin: `manual`
 - Category: `manual`
@@ -4912,7 +4968,7 @@ Registered tools: 114
 }
 ```
 
-### 103. `lingxing_return_analysis`
+### 104. `lingxing_return_analysis`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5006,7 +5062,7 @@ Registered tools: 114
 }
 ```
 
-### 104. `lingxing_sales_outbound_orders`
+### 105. `lingxing_sales_outbound_orders`
 
 - Origin: `manual`
 - Category: `manual`
@@ -5103,7 +5159,7 @@ Registered tools: 114
 }
 ```
 
-### 105. `lingxing_seller_lists`
+### 106. `lingxing_seller_lists`
 
 - Origin: `manual`
 - Category: `manual`
@@ -5133,7 +5189,7 @@ Registered tools: 114
 }
 ```
 
-### 106. `lingxing_shipment_settlement_report`
+### 107. `lingxing_shipment_settlement_report`
 
 - Origin: `manual`
 - Category: `manual`
@@ -5251,7 +5307,7 @@ Registered tools: 114
 }
 ```
 
-### 107. `lingxing_smoke_check`
+### 108. `lingxing_smoke_check`
 
 - Origin: `manual`
 - Category: `manual`
@@ -5279,7 +5335,7 @@ Registered tools: 114
 }
 ```
 
-### 108. `lingxing_source_all_orders`
+### 109. `lingxing_source_all_orders`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5318,7 +5374,7 @@ Registered tools: 114
 }
 ```
 
-### 109. `lingxing_source_daily_inventory`
+### 110. `lingxing_source_daily_inventory`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5350,7 +5406,7 @@ Registered tools: 114
 }
 ```
 
-### 110. `lingxing_source_manage_inventory`
+### 111. `lingxing_source_manage_inventory`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5378,7 +5434,7 @@ Registered tools: 114
 }
 ```
 
-### 111. `lingxing_source_reserved_inventory`
+### 112. `lingxing_source_reserved_inventory`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5406,7 +5462,7 @@ Registered tools: 114
 }
 ```
 
-### 112. `lingxing_source_transaction`
+### 113. `lingxing_source_transaction`
 
 - Origin: `endpoint_spec`
 - Category: `source`
@@ -5438,7 +5494,7 @@ Registered tools: 114
 }
 ```
 
-### 113. `lingxing_store_sales`
+### 114. `lingxing_store_sales`
 
 - Origin: `manual`
 - Category: `manual`
@@ -5474,7 +5530,7 @@ Registered tools: 114
 }
 ```
 
-### 114. `lingxing_voice_of_buyer`
+### 115. `lingxing_voice_of_buyer`
 
 - Origin: `endpoint_spec`
 - Category: `source`

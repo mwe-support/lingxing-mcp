@@ -10,12 +10,15 @@ import threading
 import time
 from collections import defaultdict
 from dataclasses import replace
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from .auth import AuthMatch
 from .client import check_openapi_request_budget, openapi_request_budget
 from .errors import LingxingClientError, LingxingConfigError
 from .services import LingxingOpenAPIService
+
+if TYPE_CHECKING:
+    from .finance_settlement import FinanceSettlementScope
 
 ACCOUNT_LIST = "/erp/sc/data/account/lists"
 SELLER_LIST = "/erp/sc/data/seller/lists"
@@ -81,6 +84,7 @@ class ERPScopeRefresh:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._workers: tuple[threading.Thread, ...] = ()
+        self.finance_settlement: FinanceSettlementScope | None = None
 
     @classmethod
     def from_env(cls, service: LingxingOpenAPIService, uids: set[int]) -> ERPScopeRefresh:
@@ -141,7 +145,15 @@ class ERPScopeRefresh:
             return False
         started = self._clock()
         try:
-            accounts = _catalog_rows(self._service.client.get_json(ACCOUNT_LIST))
+            try:
+                payload = self._service.client.get_json(ACCOUNT_LIST)
+                accounts = _catalog_rows(payload)
+            except Exception:
+                if self.finance_settlement is not None:
+                    self.finance_settlement.invalidate_accounts()
+                raise
+            if self.finance_settlement is not None:
+                self.finance_settlement.capture_accounts(payload, started)
             sellers = _catalog_rows(self._service.client.get_json(SELLER_LIST))
             by_name: dict[str, set[int]] = defaultdict(set)
             seen_sids = set()
@@ -210,7 +222,7 @@ class ERPScopeRefresh:
                     # This retry only checks the local cache; the store lane owns token acquisition.
                     next_poll = self._clock() + min(interval, 30)
                 else:
-                    delay = min(self._max_age, delay * 2)
+                    delay = min(max(interval, self._max_age), delay * 2)
                     retry_after = exc.details.get("retry_after_seconds", 0) if isinstance(exc, LingxingClientError) else 0
                     next_poll = self._clock() + max(delay, retry_after)
             else:
@@ -227,6 +239,13 @@ class ERPScopeRefresh:
                 threading.Thread(target=self._run, args=(self.refresh_profiles, self._ads_interval),
                                  name="lingxing-erp-profiles", daemon=True),
             )
+            if self.finance_settlement is not None:
+                from .finance_settlement import CATALOG_INTERVAL
+
+                self._workers += (
+                    threading.Thread(target=self._run, args=(self.finance_settlement.refresh_directory, CATALOG_INTERVAL),
+                                     name="lingxing-finance-settlement-catalog", daemon=True),
+                )
             for worker in self._workers:
                 worker.start()
 

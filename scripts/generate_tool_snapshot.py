@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from lib.lingxing_openapi.client import rate_limit_policy_for_endpoint, rate_limit_runtime_settings  # noqa: E402
 from lib.lingxing_openapi.endpoint_specs import ALL_ENDPOINT_SPECS  # noqa: E402
+from lib.lingxing_openapi.finance_settlement import TOOL_NAME as FINANCE_SETTLEMENT_TOOL  # noqa: E402
 from lib.lingxing_openapi.mcp import (  # noqa: E402
     LingxingMCPApplication,
     _rate_limit_description,
@@ -75,6 +76,7 @@ def build_snapshot() -> dict[str, Any]:
         "source": "LingxingMCPApplication built-in role defaults",
         "tool_count": len(tools),
         "roles": {role: sorted(names) for role, names in sorted(app.role_tool_names.items())},
+        "conditionally_visible": {FINANCE_SETTLEMENT_TOOL: "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."},
         "rate_limit_runtime_settings": rate_limit_runtime_settings(),
         "tools": tools,
     }
@@ -89,6 +91,8 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         f"Registered tools: {snapshot['tool_count']}",
         "",
         "## Role Allowlists",
+        "",
+        "These lists show built-in eligibility. The [finance settlement tool](finance-settlement-pilot.md) is disabled by default and does not change the default visible tool counts.",
         "",
     ]
     for role, names in snapshot["roles"].items():

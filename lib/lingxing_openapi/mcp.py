@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 
 from .ad_management import (
@@ -22,10 +23,11 @@ from .ad_management import (
 )
 from .audit import MCPAuditLogger, build_audit_event, report_audit_write_failure, should_emit_audit_event
 from .auth import AuthMatch, BearerAuthConfig, load_bearer_auth_config
-from .client import openapi_request_guard, rate_limit_policy_for_endpoint, rate_limit_runtime_settings
+from .client import openapi_request_budget, openapi_request_guard, rate_limit_policy_for_endpoint, rate_limit_runtime_settings
 from .endpoint_specs import ALL_ENDPOINT_SPECS, ENDPOINT_SPECS_BY_NAME
 from .erp_scope import ERPScopeRefresh
 from .errors import LingxingClientError, LingxingConfigError, public_erp_error, scoped_erp_error_view
+from . import finance_settlement
 from .multi_channel_orders import MultiChannelOrderQuery
 from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
 from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
@@ -142,6 +144,7 @@ DEFAULT_ROLE_TOOL_NAMES: dict[str, set[str]] = {
     "operations": OPERATIONS_TOOL_NAMES,
     "finance": BASE_ROLE_TOOL_NAMES
     | {
+        finance_settlement.TOOL_NAME,
         "lingxing_store_sales",
         "lingxing_profit_seller",
         "lingxing_profit_asin",
@@ -537,6 +540,7 @@ class LingxingMCPApplication:
         self.service = service or LingxingOpenAPIService()
         self.report_access = ReportAccess()
         self.erp_scope = erp_scope
+        self.finance_settlement_scope: finance_settlement.FinanceSettlementScope | None = None
         self.tools = self._build_tools()
         self.role_tool_names = _role_tool_names_from_env()
 
@@ -576,6 +580,13 @@ class LingxingMCPApplication:
 
     def _build_tools(self) -> dict[str, ToolDefinition]:
         tools = {
+            finance_settlement.TOOL_NAME: ToolDefinition(
+                name=finance_settlement.TOOL_NAME,
+                description="财务按结算日期查询单个已获 ERP 授权的 TikTok、Shopify 或 Walmart 店铺的结算利润汇总。",
+                input_schema=finance_settlement.SCHEMA,
+                handler=lambda _: self._call_finance_settlement({}, None),
+                rate_limit_endpoints=(finance_settlement.PROFIT_ENDPOINT,),
+            ),
             "lingxing_health_check": ToolDefinition(
                 name="lingxing_health_check",
                 description="检查领星环境变量、token 状态和基础连通性，不拉业务数据。",
@@ -1351,19 +1362,49 @@ class LingxingMCPApplication:
         unknown_names = sorted(allowed_names.difference(self.tools))
         if unknown_names:
             sys.stderr.write(f"Ignoring unknown MCP tool names for role {role}: {', '.join(unknown_names)}\n")
-        return {name: tool for name, tool in self.tools.items() if name in allowed_names}
+        return {name: tool for name, tool in self.tools.items()
+                if name in allowed_names and name != finance_settlement.TOOL_NAME}
+
+    def _finance_settlement_allowed(self, match: AuthMatch | None) -> set[finance_settlement.StoreKey]:
+        if (
+            self.finance_settlement_scope is None or match is None or match.mode != "multi"
+            or _normalize_role(match.role) != "finance" or match.lingxing_uid is None
+            or finance_settlement.TOOL_NAME not in self.role_tool_names.get("finance", ())
+        ):
+            return set()
+        return self.finance_settlement_scope.allowed(match.lingxing_uid)
+
+    def _call_finance_settlement(self, arguments: dict[str, Any], match: AuthMatch | None) -> dict[str, Any]:
+        denied = LingxingConfigError("结算利润访问受限。", code="finance_settlement_denied")
+        if not self._finance_settlement_allowed(match):
+            raise denied
+        key, body = finance_settlement.request_scope(arguments)
+
+        def check() -> None:
+            if key not in self._finance_settlement_allowed(match):
+                raise denied
+
+        check()
+        with scoped_erp_error_view(), openapi_request_guard(check), openapi_request_budget(30, cached_token_only=True):
+            try:
+                result = finance_settlement.query_summary(self.service.client, key, body)
+            finally:
+                check()
+        return result
 
     def list_tools(self, auth_match: AuthMatch | None = None) -> list[dict[str, Any]]:
+        finance_tools = ([self.tools[finance_settlement.TOOL_NAME].as_mcp_tool()]
+                         if self._finance_settlement_allowed(auth_match) else [])
         try:
             auth_match = self._resolve_erp_scope(auth_match)
         except LingxingConfigError:
-            return []
+            return finance_tools
         if (
             self.erp_scope is not None and auth_match is not None
             and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES and not auth_match.allowed_sids
         ):
-            return []
-        return [tool.as_mcp_tool() for tool in self._tools_for_auth(auth_match).values()]
+            return finance_tools
+        return [tool.as_mcp_tool() for tool in self._tools_for_auth(auth_match).values()] + finance_tools
 
     def _resolve_erp_scope(self, match: AuthMatch | None) -> AuthMatch | None:
         if self.erp_scope is not None and match is not None and _normalize_role(match.role) in ERP_SCOPED_ROLES:
@@ -1371,6 +1412,8 @@ class LingxingMCPApplication:
         return match
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None, auth_match: AuthMatch | None = None) -> dict[str, Any]:
+        if name == finance_settlement.TOOL_NAME:
+            return self._call_finance_settlement(arguments if arguments is not None else {}, auth_match)
         auth_match = self._resolve_erp_scope(auth_match)
         tool = self._tools_for_auth(auth_match).get(name)
         if tool is None:
@@ -1728,7 +1771,8 @@ class LingxingMCPApplication:
                 result = self.call_tool(name, arguments, auth_match)
                 return self._jsonrpc_result(request_id, self._tool_result(result))
             except Exception as exc:
-                scoped = auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES
+                scoped = (isinstance(params, dict) and str(params.get("name") or "").strip() == finance_settlement.TOOL_NAME
+                          or auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES)
                 return self._jsonrpc_result(
                     request_id, self._tool_result(self._tool_error_payload(exc, scoped=scoped), is_error=True),
                 )
@@ -2007,6 +2051,17 @@ def create_http_server(
         if members:
             uids = {record.lingxing_uid for record in members if record.lingxing_uid is not None}
             application.erp_scope = ERPScopeRefresh.from_env(application.service, uids)
+    pins_path = os.getenv("LINGXING_MCP_FINANCE_SETTLEMENT_PINS_FILE", "").strip()
+    if (
+        application.erp_scope is not None and pins_path
+        and os.getenv("LINGXING_MCP_FINANCE_SETTLEMENT_ENABLED") == "1"
+        and any(member.is_active and _normalize_role(member.role) == "finance"
+                and member.lingxing_uid is not None for member in auth.records)
+    ):
+        application.finance_settlement_scope = finance_settlement.FinanceSettlementScope(
+            application.service.client, Path(pins_path),
+        )
+        application.erp_scope.finance_settlement = application.finance_settlement_scope
     return _LingxingHTTPServer(host, port, application, auth, audit_logger)
 
 

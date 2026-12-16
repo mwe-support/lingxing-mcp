@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, TextIO
 
 from .auth import AuthMatch
+from .finance_settlement import TOOL_NAME as FINANCE_SETTLEMENT_TOOL
 
 
 AUDIT_EVENT = "mcp_audit"
@@ -50,7 +51,11 @@ def _request_metadata(body: bytes) -> dict[str, Any]:
     if method != "tools/call":
         return metadata
 
-    metadata["tool"] = _bounded_text(params.get("name")) or "unknown"
+    name = params.get("name")
+    if isinstance(name, str) and name.strip() == FINANCE_SETTLEMENT_TOOL:
+        metadata["tool"] = FINANCE_SETTLEMENT_TOOL
+        return metadata
+    metadata["tool"] = _bounded_text(name) or "unknown"
     arguments = params.get("arguments")
     if not isinstance(arguments, dict):
         return metadata
@@ -147,6 +152,9 @@ def build_audit_event(
     else:
         event.update(_request_metadata(body))
     event.update(_response_metadata(status, payload))
+    if event.get("tool") == FINANCE_SETTLEMENT_TOOL:
+        for field in ("role", "request_bytes", "response_bytes", "record_count", "returned_count", "tool_count"):
+            event.pop(field, None)
     if not delivered:
         event["outcome"] = "client_disconnected"
     return event

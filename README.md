@@ -57,6 +57,8 @@
 
 **Status: Official API Contracts Reconciled / Production Verified**
 
+多平台结算利润可单独开放给 [财务角色](docs/finance-settlement-pilot.md)，店铺范围按当前 ERP 权限限制；代码默认关闭。
+
 2026-11-16 已逐一核对生产代码涉及的 109 个 API（113 个注册工具），见[接口核对记录](docs/official-api-audit-2026-11-16.md)和[官方请求字段快照](docs/official-api-contracts-2026-11-16.json)。广告日报使用 V2 游标分页；小时报告按活动 ID 单次查询。工具会校验官方必填项、搜索批量及日期范围，广告写参数的 `dry_run` / `confirm` 必须为 JSON 布尔值；未使用的可选数值字段应省略，不传空字符串。
 
 **官方 API 契约同步 tag：`lingxing-official-api-contract-sync-2026-11-16`**。它在此前 Bearer 认证迁移提交之上继续同步接口参数与用法，不替换原认证迁移 tag。

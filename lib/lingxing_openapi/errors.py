@@ -95,6 +95,9 @@ _SAFE_ERROR_MESSAGES = {
     "local_rate_limit_timeout": "领星请求正在限流，请稍后重试。",
     "request_budget_exceeded": "领星请求超时，请稍后重试。",
     "ad_scope_token_pending": "领星广告授权暂不可用，请稍后重试。",
+    "finance_settlement_denied": "结算利润工具不可用，或当前账号没有指定店铺的权限。",
+    "finance_settlement_invalid": "结算利润查询参数无效。",
+    "finance_settlement_unverified": "结算利润响应范围或格式无法确认。",
 }
 
 

@@ -66,6 +66,8 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     "/order/amzod/api/orderDetails/returnInformation": RateLimitRule(1.0, 1, "openapi_docs"),
     "/bd/productPerformance/openApi/asinList": RateLimitRule(1.0, 1, "openapi_docs"),
     "/basicOpen/finance/profitReport/order/transcation/list": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/basicOpen/finance/settlement/profitList": RateLimitRule(1.0, 1, "conservative"),
+    "/pb/mp/shop/v2/getSellerList": RateLimitRule(1.0, 1, "conservative"),
     "/basicOpen/openapi/salesOrder/multi-channel/list/transaction": RateLimitRule(1.0, 1, "openapi_docs"),
     # Official capacity is 10; retain the existing conservative production queue.
     "/basicOpen/baseData/account/list": RateLimitRule(1.0, 1, "conservative"),
@@ -539,12 +541,18 @@ class LingxingOpenAPIClient:
         _request_timeout(endpoint, self.timeout)
         return RawResponse(body=body, headers=headers, final_url=final_url)
 
-    def _request(self, request: urllib.request.Request, *, endpoint: str) -> dict[str, Any]:
+    def _request(
+        self, request: urllib.request.Request, *, endpoint: str, parse_float: Callable[[str], Any] | None = None,
+    ) -> dict[str, Any]:
         raw_response = self._request_bytes(request, endpoint=endpoint)
-        raw = raw_response.body.decode("utf-8", errors="ignore")
         try:
-            return json.loads(raw)
+            raw = raw_response.body.decode("utf-8", errors="strict" if parse_float is not None else "ignore")
+            return json.loads(raw, parse_float=parse_float)
+        except UnicodeDecodeError as exc:
+            raise LingxingTransportError("响应不是合法 UTF-8 JSON。", endpoint=endpoint) from exc
         except json.JSONDecodeError as exc:
+            if parse_float is not None:
+                raise LingxingTransportError("响应不是合法 JSON。", endpoint=endpoint) from exc
             raise LingxingTransportError(
                 f"响应不是合法 JSON: {raw[:200]}",
                 endpoint=endpoint,
@@ -705,6 +713,8 @@ class LingxingOpenAPIClient:
         json_body: dict[str, Any] | None = None,
         query_params: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        *,
+        parse_float: Callable[[str], Any] | None = None,
     ) -> dict[str, Any]:
         path = f"/{path.lstrip('/')}"
         json_body = dict(json_body or {})
@@ -724,7 +734,8 @@ class LingxingOpenAPIClient:
             headers=headers,
         )
         self._apply_rate_limit(path)
-        payload = self._request(request, endpoint=path)
+        payload = (self._request(request, endpoint=path, parse_float=parse_float)
+                   if parse_float is not None else self._request(request, endpoint=path))
         self._ensure_success(payload, path)
         return payload
 

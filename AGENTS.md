@@ -65,6 +65,8 @@ The default member-token role is `minimal`. Tokens without a `role` field are tr
 
 `operations` and `finance` tokens must bind a confirmed Lingxing ERP `lingxing_uid`. HTTP account/store and ad directory refreshes run independently in the same gateway and share the OpenAPI limiter. Intersect unexpired SIDs and SID/Profile pairs; recheck the actual request scope after the rate limiter and before upstream sends and before returning data. Do not publish incomplete advertising directories or grant deleted Profiles. Never fall back to old token scopes or re-fetch the advertising directory to resolve an implicit Profile. Legacy `restricted_operations` resolves to `operations`. Treat return-analysis `storeId` as SIDs and check returned nested SID fields. FBA shipment verifies shipment ownership; FBA stock checks each returned SID. Report follow-ups use gateway-signed member/store-bound identifiers, not direct URLs or caller seller/region/marketplace overrides. Order detail and local product costs remain shared after the account check; do not infer ERP field, module or campaign rights from a store grant.
 
+The default-disabled [multiplatform settlement tool](docs/finance-settlement-pilot.md) is separately gated for HTTP `finance`. Do not route it through Amazon SID authorization or add it to a shared-scope exception. MCP finance is the module entitlement; refresh actual ERP account and store grants and use catalog pins only to verify identity, never as a source of grants.
+
 The production service should expose role-based allowlists, not all registered tools. The current expected `minimal` role set is:
 
 ```text
