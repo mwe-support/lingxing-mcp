@@ -8,7 +8,7 @@
 | `export` | 指定日期，`scope=stores` 加 `stores=[{platform,store_id},...]`，或明确 `scope=all_authorized`。服务端按平台和每批最多 20 家店铺分页，最多 2 万行、25 MiB，超限或无法核对完整性不生成文件。 |
 | `status` | 指定 `job_id`。完成后返回记录数、平台、同源下载路径和到期时间，不返回逐条明细 JSON。 |
 
-同一财务成员的相同在运行请求复用作业号。网关只保留有界队列和文件；导出时限 15 分钟，完成的文件最长保留 24 小时，网关重启后旧作业号和文件失效。文件仅通过原成员 Bearer 鉴权的同源下载路由取得。Codex 可用下述本地脚本，读取已配置的环境变量，不传 Token 参数或裸链接：
+同一财务成员的相同在运行请求复用作业号。网关只保留有界队列和文件；导出时限 15 分钟，完成的文件最长保留 24 小时，网关重启后旧作业号和文件失效。下载复用现有 `GET /mcp`，作业号放在 `X-Mcp-Export-Job` 请求头，不放在 URL，必须用发起成员的 Bearer 鉴权。Codex 可用下述本地脚本，读取已配置的环境变量，不传 Token 参数或裸链接：
 
 ```text
 python scripts/download_mcp_finance_order_export.py JOB_ID --output settlement-order-details.xlsx
@@ -23,5 +23,5 @@ python scripts/download_mcp_finance_order_export.py JOB_ID --output settlement-o
 ## 上线门槛
 
 1. 逐平台核对 ERP 脱敏导出样表，确认行粒度、退款/无源单、字段语义和同币种金额。未对账的平台不启用。
-2. 通过分页、重复/漂移、权限撤销、文件过期和下载隔离测试；确认公开 MCP 路由能转发并保护同源下载路径。
-3. 生产服务同时具备已核验的多平台目录授权后，才配置 `LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED=1` 及 `LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL`。后者须为服务可写但其他用户不可访问的 systemd 运行目录，重启时清理。未通过门槛保持开关关闭。
+2. 通过分页、重复/漂移、权限撤销、文件过期和下载隔离测试；切换前确认公开 MCP 入口支持 `GET /mcp`，切换后验证请求头转发和成员下载。
+3. 生产服务同时具备已核验的多平台目录授权后，才配置 `LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED=1`、`LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS`（只填已验收的平台名称，以逗号分隔）及 `LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL`（服务可写但其他用户不可访问的 systemd 运行目录，重启时清理）。未通过门槛保持开关关闭。

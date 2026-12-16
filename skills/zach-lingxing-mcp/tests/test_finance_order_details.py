@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 import tempfile
 import threading
 import time
@@ -122,7 +123,7 @@ class FinanceOrderDetailsTests(unittest.TestCase):
         self.assertEqual((status["status"], status["row_count"]), ("ready", 2))
         with self.assertRaises(LingxingConfigError):
             self.engine.download(OTHER, job["job_id"])
-        self.assertTrue(status["download_path"].endswith(job["job_id"]))
+        self.assertEqual((status["download_path"], status["download_job_header"]), ("/mcp", "X-Mcp-Export-Job"))
         with zipfile.ZipFile(self.engine.download(OWNER, job["job_id"])) as workbook:
             xml = workbook.read("xl/worksheets/sheet1.xml").decode()
         for value in ("000123", "000567", "-0.123456789012345678", "退款", "=FAKEFORMULA()"):
@@ -144,6 +145,21 @@ class FinanceOrderDetailsTests(unittest.TestCase):
             self.assertEqual((status["status"], status["row_count"]), ("failed", 0))
             self.assertNotIn("download_path", status)
             self.assertFalse(list(self.engine.spool.iterdir()))
+
+    def test_empty_export_has_headers_and_over_limit_has_no_file(self):
+        self.client.post_json.return_value = response([], None)
+        job = self.engine.submit(OWNER, EXPORT)
+        status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["row_count"]), ("ready", 0))
+        path = self.engine.download(OWNER, job["job_id"])
+        with zipfile.ZipFile(path) as workbook:
+            self.assertIn("平台订单号", workbook.read("xl/worksheets/sheet1.xml").decode())
+        self.client.post_json.return_value = response([row(1), row(2)], 2)
+        with patch("lib.lingxing_openapi.finance_order_details.MAX_ROWS", 1):
+            job = self.engine.submit(OWNER, EXPORT)
+            status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["reason"]), ("failed", "finance_orders_limit"))
+        self.assertEqual(list(self.engine.spool.iterdir()), [path])
 
     def test_export_partitions_platforms_and_checks_boundary_pages(self):
         self.scope.add(("10008", "123"))
@@ -195,6 +211,7 @@ class FinanceOrderDetailsTests(unittest.TestCase):
                 conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=4)
                 try:
                     headers = {"Authorization": "Bearer test-" + member.token_id} if member else {}
+                    headers["X-Mcp-Export-Job"] = job["job_id"]
                     conn.request("GET", path, headers=headers)
                     r = conn.getresponse()
                     return r.status, r.getheader("Cache-Control"), r.read()
@@ -214,3 +231,22 @@ class FinanceOrderDetailsTests(unittest.TestCase):
                 thread.join(5)
         for value in (job["job_id"], "test-finance-owner", STORE, "000123"):
             self.assertNotIn(value, log.getvalue())
+
+    def test_disabled_and_activated_platform_allowlist(self):
+        app = LingxingMCPApplication(Mock())
+        app.finance_settlement_scope = Mock()
+        app.finance_settlement_scope.allowed.return_value = {SHOP, ("10008", "8")}
+        settings = {
+            "LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED": "1",
+            "LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL": str(self.path),
+        }
+        with patch.dict(os.environ, {**settings, "LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS": ""}):
+            with create_http_server("127.0.0.1", 0, app=app, bearer_token="TEST-BOOTSTRAP"):
+                self.assertIsNone(app.finance_orders)
+        with patch.dict(os.environ, {**settings, "LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS": "walmart"}):
+            with create_http_server("127.0.0.1", 0, app=app, bearer_token="TEST-BOOTSTRAP"):
+                self.assertEqual(app.finance_orders.allowed(OWNER), {("10008", "8")})
+                self.assertFalse(app.finance_orders.allowed(OPERATIONS))
+                self.assertIn(TOOL_NAME, {t["name"] for t in app.list_tools(OWNER)})
+                app.finance_settlement_scope.allowed.return_value = {SHOP}
+                self.assertNotIn(TOOL_NAME, {t["name"] for t in app.list_tools(OWNER)})

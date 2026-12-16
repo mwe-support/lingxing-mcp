@@ -46,8 +46,8 @@ def main() -> int:
         if output.exists():
             raise ValueError("输出文件已存在")
         output.parent.mkdir(parents=True, exist_ok=True)
-        target = urllib.parse.urlunsplit(("https", url.netloc, "/mcp/finance-exports/" + args.job_id, "", ""))
-        request = urllib.request.Request(target, headers={"Authorization": "Bearer " + token})
+        target = urllib.parse.urlunsplit(("https", url.netloc, "/mcp", "", ""))
+        request = urllib.request.Request(target, headers={"Authorization": "Bearer " + token, "X-Mcp-Export-Job": args.job_id})
         with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
             length = int(response.headers.get("Content-Length", "0"))
             if response.headers.get_content_type() != _TYPE or not 0 < length <= _MAX_BYTES:

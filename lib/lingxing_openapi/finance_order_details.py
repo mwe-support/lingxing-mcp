@@ -24,7 +24,8 @@ from .finance_settlement import PLATFORMS, PROFIT_ENDPOINT, StoreKey, _amount, _
 from .xlsx_export import write_records_xlsx
 
 TOOL_NAME = "lingxing_multiplatform_settlement_profit_order_details"
-DOWNLOAD_PREFIX = "/mcp/finance-exports/"
+DOWNLOAD_PATH = "/mcp"
+DOWNLOAD_HEADER = "X-Mcp-Export-Job"
 EXPORT_PROFILE = "multiplatform_settlement_order_details"
 MAX_ROWS = 20_000
 MAX_FILE_BYTES = 25 * 1024 * 1024
@@ -294,7 +295,8 @@ class FinanceOrderDetails:
             result = {"job_id": job.job_id, "status": job.status, "row_count": job.rows,
                       "platforms": sorted({_PLATFORM_NAMES[platform] for platform, _ in job.stores})}
             if job.status == "ready":
-                result.update({"download_path": DOWNLOAD_PREFIX + job.job_id, "expires_at_unix": int(job.expires)})
+                result.update({"download_path": DOWNLOAD_PATH, "download_job_header": DOWNLOAD_HEADER,
+                               "expires_at_unix": int(job.expires)})
             elif job.reason:
                 result["reason"] = job.reason
         self._check(member, job.stores)

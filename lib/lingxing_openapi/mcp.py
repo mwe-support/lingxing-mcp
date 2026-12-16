@@ -1412,7 +1412,7 @@ class LingxingMCPApplication:
     def list_tools(self, auth_match: AuthMatch | None = None) -> list[dict[str, Any]]:
         finance_tools = ([self.tools[finance_settlement.TOOL_NAME].as_mcp_tool()]
                          if self._finance_settlement_allowed(auth_match) else [])
-        if self.finance_orders is not None and self._finance_settlement_allowed(auth_match, finance_orders.TOOL_NAME):
+        if self.finance_orders is not None and auth_match is not None and self.finance_orders.allowed(auth_match):
             finance_tools.append(self.tools[finance_orders.TOOL_NAME].as_mcp_tool())
         try:
             auth_match = self._resolve_erp_scope(auth_match)
@@ -1956,8 +1956,12 @@ def _build_http_handler(
             if len(self.headers.get_all("Authorization", [])) > 1:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "multiple_authorization_headers"})
                 return
-            if self.path.startswith(finance_orders.DOWNLOAD_PREFIX):
-                self._download_finance_orders()
+            export_headers = self.headers.get_all(finance_orders.DOWNLOAD_HEADER, [])
+            if self.path == finance_orders.DOWNLOAD_PATH and export_headers:
+                if len(export_headers) != 1:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "multiple_export_job_headers"})
+                    return
+                self._download_finance_orders(export_headers[0])
                 return
             status, payload = process_http_request(
                 app,
@@ -1968,11 +1972,10 @@ def _build_http_handler(
             )
             self._send_json(status, payload)
 
-        def _download_finance_orders(self) -> None:
+        def _download_finance_orders(self, job_id: str) -> None:
             started = time.monotonic()
             audit_id = uuid.uuid4().hex[:16]
             match = auth.authenticate_header(self.headers.get("Authorization", ""))
-            job_id = self.path[len(finance_orders.DOWNLOAD_PREFIX):]
             service = app.finance_orders
             status = HTTPStatus.NOT_FOUND
             delivered = False
@@ -2141,14 +2144,18 @@ def create_http_server(
         application.erp_scope.finance_settlement = application.finance_settlement_scope
     server = _LingxingHTTPServer(host, port, application, auth, audit_logger)
     spool = os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL", "").strip()
+    selected_platforms = {part.strip() for part in os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_PLATFORMS", "").split(",") if part.strip()}
     if (
-        application.finance_settlement_scope is not None and spool
+        application.finance_settlement_scope is not None and spool and selected_platforms
+        and selected_platforms.issubset(finance_settlement.PLATFORMS)
         and os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED") == "1"
     ):
+        codes = {finance_settlement.PLATFORMS[name] for name in selected_platforms}
         try:
             application.finance_orders = finance_orders.FinanceOrderDetails(
                 application.service.client,
-                lambda member: application._finance_settlement_allowed(member, finance_orders.TOOL_NAME),
+                lambda member: {key for key in application._finance_settlement_allowed(member, finance_orders.TOOL_NAME)
+                                if key[0] in codes},
                 Path(spool),
             )
         except OSError:
