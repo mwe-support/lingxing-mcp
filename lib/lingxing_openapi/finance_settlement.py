@@ -243,8 +243,9 @@ def query_summary(client: Any, key: StoreKey, body: dict[str, Any]) -> dict[str,
     try:
         data = payload["data"]
         rows = _rows(data["dataList"])
-        count = data["totalCount"]
-        if type(count) is not int or count != len(rows) or count > 1:
+        count = data.get("totalCount")
+        # Lingxing omits the count on some empty first pages, including Walmart.
+        if (rows or count is not None) and (type(count) is not int or count != len(rows) or count > 1):
             raise ValueError("Incomplete or mixed summary")
         result = []
         for row in rows:

@@ -1,0 +1,3 @@
+[Service]
+Environment=LINGXING_MCP_FINANCE_SETTLEMENT_ENABLED=1
+Environment=LINGXING_MCP_FINANCE_SETTLEMENT_PINS_FILE=/etc/lingxing-mcp/finance-settlement-shops.json

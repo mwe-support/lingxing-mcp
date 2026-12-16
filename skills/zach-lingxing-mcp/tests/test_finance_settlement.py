@@ -207,7 +207,7 @@ class TestFinanceSettlement(unittest.TestCase):
         self.assertNotIn("9.010000", json.dumps(response))
 
     def test_partial_wrong_identity_and_untrusted_errors_never_return_records(self):
-        for alteration in ("different_shop", "duplicate", "partial", "percentage"):
+        for alteration in ("different_shop", "duplicate", "partial", "missing_count", "percentage"):
             payload = summary()
             data = payload["data"]
             if alteration == "different_shop":
@@ -217,6 +217,8 @@ class TestFinanceSettlement(unittest.TestCase):
                 data["totalCount"] = 2
             elif alteration == "partial":
                 data["totalCount"] = 2
+            elif alteration == "missing_count":
+                data["totalCount"] = None
             else:
                 data["dataList"][0]["profitItems"]["profitMargin"] = Decimal("12.5")
             self.client.post_json.return_value = payload
@@ -224,8 +226,9 @@ class TestFinanceSettlement(unittest.TestCase):
             self.assertTrue(result["isError"], alteration)
             self.assertNotIn("STAFF_ONLY", json.dumps(result))
             self.assertNotIn("9.010000", json.dumps(result))
-        self.client.post_json.return_value = {"data": {"dataList": [], "totalCount": 0}}
-        self.assertEqual(self.dispatch()["structuredContent"]["data"]["items"], [])
+        for empty in ({"dataList": [], "totalCount": 0}, {"dataList": [], "totalCount": None}, {"dataList": []}):
+            self.client.post_json.return_value = {"data": empty}
+            self.assertEqual(self.dispatch()["structuredContent"]["data"]["items"], [])
         self.client.post_json.side_effect = LingxingRequestError("STAFF_ONLY")
         self.assertNotIn("STAFF_ONLY", json.dumps(self.dispatch()))
 
