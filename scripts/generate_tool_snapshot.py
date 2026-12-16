@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from lib.lingxing_openapi.client import rate_limit_policy_for_endpoint, rate_limit_runtime_settings  # noqa: E402
 from lib.lingxing_openapi.endpoint_specs import ALL_ENDPOINT_SPECS  # noqa: E402
+from lib.lingxing_openapi.finance_order_details import TOOL_NAME as FINANCE_ORDER_DETAILS_TOOL  # noqa: E402
 from lib.lingxing_openapi.finance_settlement import TOOL_NAME as FINANCE_SETTLEMENT_TOOL  # noqa: E402
 from lib.lingxing_openapi.mcp import (  # noqa: E402
     LingxingMCPApplication,
@@ -76,7 +77,10 @@ def build_snapshot() -> dict[str, Any]:
         "source": "LingxingMCPApplication built-in role defaults",
         "tool_count": len(tools),
         "roles": {role: sorted(names) for role, names in sorted(app.role_tool_names.items())},
-        "conditionally_visible": {FINANCE_SETTLEMENT_TOOL: "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."},
+        "conditionally_visible": {
+            name: "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
+            for name in (FINANCE_SETTLEMENT_TOOL, FINANCE_ORDER_DETAILS_TOOL)
+        },
         "rate_limit_runtime_settings": rate_limit_runtime_settings(),
         "tools": tools,
     }
@@ -92,7 +96,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         "",
         "## Role Allowlists",
         "",
-        "These lists show built-in eligibility. The [finance settlement tool](finance-settlement-pilot.md) is disabled by default and does not change the default visible tool counts.",
+        "These lists show built-in eligibility. The [finance settlement summary](finance-settlement-pilot.md) and [order detail/export](finance-settlement-order-details.md) are disabled by default in code and shown only when enabled and authorized.",
         "",
     ]
     for role, names in snapshot["roles"].items():

@@ -67,6 +67,8 @@ The default member-token role is `minimal`. Tokens without a `role` field are tr
 
 The default-disabled [multiplatform settlement tool](docs/finance-settlement-pilot.md) is separately gated for HTTP `finance`. Do not route it through Amazon SID authorization or add it to a shared-scope exception. MCP finance is the module entitlement; refresh actual ERP account and store grants and use catalog pins only to verify identity, never as a source of grants.
 
+The [multiplatform settlement order detail tool](docs/finance-settlement-order-details.md) also defaults to off, is independently finance-gated, and uses the same ERP grants. Enforce the member and complete store scope through query pagination, background export, publication, and authenticated download. Do not replace this with a public file link or raw full-response output. Do not treat API or synthetic evidence as ERP web-export reconciliation.
+
 The production service should expose role-based allowlists, not all registered tools. The current expected `minimal` role set is:
 
 ```text

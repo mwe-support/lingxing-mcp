@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-16 14:52:31",
+  "generated_at": "2026-12-16 15:25:50",
   "source": "LingxingMCPApplication built-in role defaults",
-  "tool_count": 115,
+  "tool_count": 116,
   "roles": {
     "finance": [
       "lingxing_exp_finance_report_seller",
@@ -12,6 +12,7 @@
       "lingxing_health_check",
       "lingxing_local_product_costs",
       "lingxing_multiplatform_settlement_profit",
+      "lingxing_multiplatform_settlement_profit_order_details",
       "lingxing_order_details",
       "lingxing_profit_asin",
       "lingxing_profit_report_order_list",
@@ -125,7 +126,8 @@
     ]
   },
   "conditionally_visible": {
-    "lingxing_multiplatform_settlement_profit": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
+    "lingxing_multiplatform_settlement_profit": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants.",
+    "lingxing_multiplatform_settlement_profit_order_details": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
   },
   "rate_limit_runtime_settings": {
     "enabled": true,
@@ -5316,6 +5318,134 @@
           "store_id",
           "start_date",
           "end_date"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lingxing_multiplatform_settlement_profit_order_details",
+      "origin": "manual",
+      "category": "manual",
+      "description": "财务读取授权店铺的多平台结算利润订单明细，或导出 Excel 并查看进度。",
+      "required_args": [
+        "action"
+      ],
+      "optional_args": [
+        "platform",
+        "store_id",
+        "start_date",
+        "end_date",
+        "page_size",
+        "cursor",
+        "scope",
+        "stores",
+        "job_id"
+      ],
+      "endpoint": null,
+      "docs_path": null,
+      "rate_limit_endpoints": [
+        "/basicOpen/finance/settlement/profitList"
+      ],
+      "rate_limit_description": "限流：endpoint /basicOpen/finance/settlement/profitList，1 req/s，burst 1，来源 conservative；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。",
+      "rate_limit_policies": [
+        {
+          "endpoint": "/basicOpen/finance/settlement/profitList",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "conservative",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "query",
+              "export",
+              "status"
+            ],
+            "description": "读取一页、提交 Excel 导出或查进度。"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "tiktok",
+              "shopify",
+              "walmart"
+            ],
+            "description": "读取时使用的单一平台。"
+          },
+          "store_id": {
+            "type": "string",
+            "description": "读取时指定获授权的多平台店铺 ID；不是 Amazon SID。"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "description": "结算开始日。"
+          },
+          "end_date": {
+            "type": "string",
+            "format": "date",
+            "description": "结算结束日，含首尾最多 31 天。"
+          },
+          "page_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20,
+            "description": "读取一页的记录数。"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "网关返回的续页游标，不与筛选项混用。"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "stores",
+              "all_authorized"
+            ],
+            "description": "导出指定店铺或当前全部获授权店铺。"
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "platform": {
+                  "type": "string",
+                  "enum": [
+                    "tiktok",
+                    "shopify",
+                    "walmart"
+                  ]
+                },
+                "store_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "platform",
+                "store_id"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "导出的已授权平台和店铺列表。"
+          },
+          "job_id": {
+            "type": "string",
+            "description": "由当前成员提交的导出作业号。"
+          }
+        },
+        "required": [
+          "action"
         ],
         "additionalProperties": false
       }

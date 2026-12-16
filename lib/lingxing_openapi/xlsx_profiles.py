@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Callable, Iterable
 
 
@@ -486,7 +487,31 @@ OUTBOUND_COLUMNS = tuple(
     )
 )
 
+MULTIPLATFORM_ORDER_FIELDS = (
+    ("平台代码", "platform_code"), ("店铺 ID", "store_id"), ("平台订单号", "platform_order_no"),
+    ("平台子单号", "order_item_no"), ("结算日期", "settlement_date"), ("交易类型", "transaction_type"),
+    ("本地 SKU", "local_sku"), ("MSKU", "msku"), ("币种", "currency"), ("销售额", "sales_amount"),
+    ("平台佣金", "platform_commission"), ("平台配送费", "platform_delivery_fee"), ("商品成本", "product_cost"),
+    ("平台结算", "settlement_amount"), ("利润", "profit"), ("利润率 (%)", "profit_margin_percent"),
+)
+
+
+def _multiplatform_order_rows(records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{
+        header: (
+            Decimal(record[key]) if i >= 9 and record.get(key) is not None else record.get(key)
+        )
+        for i, (header, key) in enumerate(MULTIPLATFORM_ORDER_FIELDS)
+    } for record in records]
+
+
 EXPORT_PROFILES = {
+    "multiplatform_settlement_order_details": ExportProfile(
+        name="multiplatform_settlement_order_details",
+        sheet_name="结算利润订单明细",
+        columns=tuple(ExportColumn(header) for header, _ in MULTIPLATFORM_ORDER_FIELDS),
+        prepare_rows=_multiplatform_order_rows,
+    ),
     "shipment_settlement": ExportProfile(
         name="shipment_settlement",
         sheet_name="结算差异报告",

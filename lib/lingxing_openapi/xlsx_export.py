@@ -7,6 +7,7 @@ import json
 import math
 import re
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable
 from xml.sax.saxutils import escape
@@ -47,6 +48,8 @@ def _clean_text(value: Any) -> str:
 
 def _cell_xml(reference: str, value: Any, style_id: int = 0) -> str:
     style = f' s="{style_id}"' if style_id else ""
+    if isinstance(value, Decimal) and value.is_finite() and len(value.as_tuple().digits) <= 15:
+        return f'<c r="{reference}"{style}><v>{value}</v></c>'
     if isinstance(value, bool):
         return f'<c r="{reference}"{style} t="b"><v>{1 if value else 0}</v></c>'
     if isinstance(value, (int, float)) and not isinstance(value, bool):

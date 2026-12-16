@@ -98,6 +98,9 @@ _SAFE_ERROR_MESSAGES = {
     "finance_settlement_denied": "结算利润工具不可用，或当前账号没有指定店铺的权限。",
     "finance_settlement_invalid": "结算利润查询参数无效。",
     "finance_settlement_unverified": "结算利润响应范围或格式无法确认。",
+    "finance_orders_incomplete": "订单结算明细不完整或范围无法确认，请重新查询。",
+    "finance_orders_busy": "已有导出任务或队列暂满，请稍后再试。",
+    "finance_orders_limit": "导出超过配置上限，请缩小日期或店铺范围。",
 }
 
 

@@ -28,6 +28,7 @@ from .endpoint_specs import ALL_ENDPOINT_SPECS, ENDPOINT_SPECS_BY_NAME
 from .erp_scope import ERPScopeRefresh
 from .errors import LingxingClientError, LingxingConfigError, public_erp_error, scoped_erp_error_view
 from . import finance_settlement
+from . import finance_order_details as finance_orders
 from .multi_channel_orders import MultiChannelOrderQuery
 from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
 from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
@@ -145,6 +146,7 @@ DEFAULT_ROLE_TOOL_NAMES: dict[str, set[str]] = {
     "finance": BASE_ROLE_TOOL_NAMES
     | {
         finance_settlement.TOOL_NAME,
+        finance_orders.TOOL_NAME,
         "lingxing_store_sales",
         "lingxing_profit_seller",
         "lingxing_profit_asin",
@@ -541,6 +543,7 @@ class LingxingMCPApplication:
         self.report_access = ReportAccess()
         self.erp_scope = erp_scope
         self.finance_settlement_scope: finance_settlement.FinanceSettlementScope | None = None
+        self.finance_orders: finance_orders.FinanceOrderDetails | None = None
         self.tools = self._build_tools()
         self.role_tool_names = _role_tool_names_from_env()
 
@@ -580,6 +583,13 @@ class LingxingMCPApplication:
 
     def _build_tools(self) -> dict[str, ToolDefinition]:
         tools = {
+            finance_orders.TOOL_NAME: ToolDefinition(
+                name=finance_orders.TOOL_NAME,
+                description="财务读取授权店铺的多平台结算利润订单明细，或导出 Excel 并查看进度。",
+                input_schema=finance_orders.SCHEMA,
+                handler=lambda _: self._call_finance_orders({}, None),
+                rate_limit_endpoints=(finance_settlement.PROFIT_ENDPOINT,),
+            ),
             finance_settlement.TOOL_NAME: ToolDefinition(
                 name=finance_settlement.TOOL_NAME,
                 description="财务按结算日期查询单个已获 ERP 授权的 TikTok、Shopify 或 Walmart 店铺的结算利润汇总。",
@@ -1363,13 +1373,15 @@ class LingxingMCPApplication:
         if unknown_names:
             sys.stderr.write(f"Ignoring unknown MCP tool names for role {role}: {', '.join(unknown_names)}\n")
         return {name: tool for name, tool in self.tools.items()
-                if name in allowed_names and name != finance_settlement.TOOL_NAME}
+                if name in allowed_names and name not in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME}}
 
-    def _finance_settlement_allowed(self, match: AuthMatch | None) -> set[finance_settlement.StoreKey]:
+    def _finance_settlement_allowed(
+        self, match: AuthMatch | None, tool_name: str = finance_settlement.TOOL_NAME,
+    ) -> set[finance_settlement.StoreKey]:
         if (
             self.finance_settlement_scope is None or match is None or match.mode != "multi"
             or _normalize_role(match.role) != "finance" or match.lingxing_uid is None
-            or finance_settlement.TOOL_NAME not in self.role_tool_names.get("finance", ())
+            or tool_name not in self.role_tool_names.get("finance", ())
         ):
             return set()
         return self.finance_settlement_scope.allowed(match.lingxing_uid)
@@ -1392,9 +1404,16 @@ class LingxingMCPApplication:
                 check()
         return result
 
+    def _call_finance_orders(self, args: dict[str, Any], match: AuthMatch | None) -> dict[str, Any]:
+        if self.finance_orders is None or match is None:
+            raise finance_orders.denied()
+        return self.finance_orders.call(match, args)
+
     def list_tools(self, auth_match: AuthMatch | None = None) -> list[dict[str, Any]]:
         finance_tools = ([self.tools[finance_settlement.TOOL_NAME].as_mcp_tool()]
                          if self._finance_settlement_allowed(auth_match) else [])
+        if self.finance_orders is not None and self._finance_settlement_allowed(auth_match, finance_orders.TOOL_NAME):
+            finance_tools.append(self.tools[finance_orders.TOOL_NAME].as_mcp_tool())
         try:
             auth_match = self._resolve_erp_scope(auth_match)
         except LingxingConfigError:
@@ -1412,6 +1431,8 @@ class LingxingMCPApplication:
         return match
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None, auth_match: AuthMatch | None = None) -> dict[str, Any]:
+        if name == finance_orders.TOOL_NAME:
+            return self._call_finance_orders(arguments if arguments is not None else {}, auth_match)
         if name == finance_settlement.TOOL_NAME:
             return self._call_finance_settlement(arguments if arguments is not None else {}, auth_match)
         auth_match = self._resolve_erp_scope(auth_match)
@@ -1771,7 +1792,8 @@ class LingxingMCPApplication:
                 result = self.call_tool(name, arguments, auth_match)
                 return self._jsonrpc_result(request_id, self._tool_result(result))
             except Exception as exc:
-                scoped = (isinstance(params, dict) and str(params.get("name") or "").strip() == finance_settlement.TOOL_NAME
+                scoped = (isinstance(params, dict) and str(params.get("name") or "").strip()
+                          in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME}
                           or auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES)
                 return self._jsonrpc_result(
                     request_id, self._tool_result(self._tool_error_payload(exc, scoped=scoped), is_error=True),
@@ -1934,6 +1956,9 @@ def _build_http_handler(
             if len(self.headers.get_all("Authorization", [])) > 1:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": "multiple_authorization_headers"})
                 return
+            if self.path.startswith(finance_orders.DOWNLOAD_PREFIX):
+                self._download_finance_orders()
+                return
             status, payload = process_http_request(
                 app,
                 auth=auth,
@@ -1942,6 +1967,55 @@ def _build_http_handler(
                 headers={key: value for key, value in self.headers.items()},
             )
             self._send_json(status, payload)
+
+        def _download_finance_orders(self) -> None:
+            started = time.monotonic()
+            audit_id = uuid.uuid4().hex[:16]
+            match = auth.authenticate_header(self.headers.get("Authorization", ""))
+            job_id = self.path[len(finance_orders.DOWNLOAD_PREFIX):]
+            service = app.finance_orders
+            status = HTTPStatus.NOT_FOUND
+            delivered = False
+            try:
+                if match is None:
+                    status = HTTPStatus.UNAUTHORIZED
+                    self._send_json(status, {"error": "missing_or_invalid_bearer"}, audit_id=audit_id)
+                    return
+                if service is None:
+                    raise finance_orders.denied()
+                path = service.download(match, job_id)
+                with path.open("rb") as stream:
+                    size = os.fstat(stream.fileno()).st_size
+                    service.download(match, job_id)
+                    status = HTTPStatus.OK
+                    self.connection.settimeout(10)
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                    self.send_header("Content-Disposition", 'attachment; filename="settlement-order-details.xlsx"')
+                    self.send_header("Cache-Control", "private, no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Mcp-Audit-Id", audit_id)
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    while chunk := stream.read(256 * 1024):
+                        service.download(match, job_id)
+                        self.wfile.write(chunk)
+                    delivered = True
+            except (OSError, LingxingConfigError):
+                if status == HTTPStatus.OK:
+                    self.close_connection = True
+                else:
+                    self._send_json(status, {"error": "finance_export_unavailable"}, audit_id=audit_id)
+            finally:
+                event = {
+                    "ts": datetime.now().astimezone().isoformat(), "event": "mcp_audit",
+                    "audit_id": audit_id, "token_id": match.token_id if match else None,
+                    "tool": finance_orders.TOOL_NAME, "mcp_method": "finance_export_download",
+                    "http_status": int(status), "outcome": "ok" if delivered else "not_delivered",
+                    "duration_ms": round((time.monotonic() - started) * 1000, 1),
+                }
+                if not logger.emit(event):
+                    report_audit_write_failure(audit_id)
 
         def do_POST(self) -> None:  # noqa: N802
             started = time.monotonic()
@@ -2022,12 +2096,15 @@ def _build_http_handler(
 class _LingxingHTTPServer(ThreadingHTTPServer):
     def __init__(self, host: str, port: int, app: LingxingMCPApplication, auth: BearerAuthConfig, logger: MCPAuditLogger | None):
         self.auth = auth
+        self.app = app
         self.erp_scope = app.erp_scope
         super().__init__((host, port), _build_http_handler(app, auth, logger))
         if self.erp_scope is not None:
             self.erp_scope.start()
 
     def server_close(self) -> None:
+        if self.app.finance_orders is not None:
+            self.app.finance_orders.close()
         if self.erp_scope is not None:
             self.erp_scope.stop()
         super().server_close()
@@ -2062,7 +2139,21 @@ def create_http_server(
             application.service.client, Path(pins_path),
         )
         application.erp_scope.finance_settlement = application.finance_settlement_scope
-    return _LingxingHTTPServer(host, port, application, auth, audit_logger)
+    server = _LingxingHTTPServer(host, port, application, auth, audit_logger)
+    spool = os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_SPOOL", "").strip()
+    if (
+        application.finance_settlement_scope is not None and spool
+        and os.getenv("LINGXING_MCP_FINANCE_ORDER_DETAILS_ENABLED") == "1"
+    ):
+        try:
+            application.finance_orders = finance_orders.FinanceOrderDetails(
+                application.service.client,
+                lambda member: application._finance_settlement_allowed(member, finance_orders.TOOL_NAME),
+                Path(spool),
+            )
+        except OSError:
+            sys.stderr.write("finance_order_details_spool_unavailable\n")
+    return server
 
 
 def run_http_server(

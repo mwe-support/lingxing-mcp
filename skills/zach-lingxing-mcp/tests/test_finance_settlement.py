@@ -190,7 +190,7 @@ class TestFinanceSettlement(unittest.TestCase):
         real = LingxingOpenAPIClient(app_id="TEST_APP_ONLY", app_secret="TEST_SECRET_ONLY")
         self.app.service.client = real
         with patch.object(real, "_build_public_query", return_value={"access_token": "TEST_TOKEN_ONLY"}), \
-             patch.object(real, "_apply_rate_limit", side_effect=self.finance.invalidate_accounts), \
+             patch.object(real, "_apply_rate_limit", side_effect=lambda _: self.finance.invalidate_accounts()), \
              patch("lib.lingxing_openapi.client.urllib.request.urlopen") as send:
             self.assertTrue(self.dispatch()["isError"])
             send.assert_not_called()

@@ -2,6 +2,12 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-16: Multiplatform Settlement Order Details and Excel (Disabled)
+
+- Added `lingxing_multiplatform_settlement_profit_order_details` for a bounded order-detail read or a complete background Excel export. Removed no tools.
+- Built-in role eligibility: finance +1, only when enabled with verified ERP shop scope; operations, minimal and other roles unchanged. No change to production overrides, service configuration or the existing settlement summary.
+- See the [request, artifact and release contract](finance-settlement-order-details.md). API samples verified the order/detail mode shape on TikTok, Shopify and Walmart. ERP web-export reconciliation and production activation have not been performed.
+
 ## 2026-12-16: Finance Multiplatform Settlement Profit
 
 - Added: `lingxing_multiplatform_settlement_profit` (read-only store summary). Removed: none.

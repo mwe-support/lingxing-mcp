@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from lib.lingxing_openapi.audit import MCPAuditLogger
+from lib.lingxing_openapi.auth import AuthMatch
+from lib.lingxing_openapi.client import LingxingOpenAPIClient
+from lib.lingxing_openapi.erp_scope import ERPScopeRefresh
+from lib.lingxing_openapi.errors import LingxingConfigError, LingxingRequestError
+from lib.lingxing_openapi.finance_order_details import TOOL_NAME, FinanceOrderDetails
+from lib.lingxing_openapi.mcp import LingxingMCPApplication, create_http_server
+
+STORE = "110001234567890123"
+SHOP = ("10011", STORE)
+OWNER = AuthMatch("multi", "finance-owner", "", "finance", 101)
+OTHER = AuthMatch("multi", "finance-other", "", "finance", 101)
+OPERATIONS = AuthMatch("multi", "operations", "", "operations", 101)
+DATES = {"start_date": "2026-11-01", "end_date": "2026-11-30"}
+QUERY = {"action": "query", "platform": "tiktok", "store_id": STORE, **DATES}
+EXPORT = {"action": "export", "scope": "all_authorized", **DATES}
+
+
+def row(i: int = 1) -> dict:
+    return {
+        "platformCode": "10011", "storeId": STORE, "uniqueId": str(i), "platformOrderNo": "000123",
+        "orderItemNo": "000567", "settlementTime": "2026-11-02", "transactionType": "退款" if i % 2 == 0 else "销售",
+        "currency": "USD", "localSku": "=FAKEFORMULA()", "buyerAddress": "PRIVATE_ONLY",
+        "profitItems": {"salesAmount": Decimal("-0.123456789012345678"), "profit": "1.25", "profitMargin": "12.50%"},
+    }
+
+
+def response(rows: list[dict], count: int | None) -> dict:
+    return {"data": {"dataList": rows, "totalCount": count, "total": {"test_secret": "PRIVATE_ONLY"}}}
+
+
+class FinanceOrderDetailsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name)
+        self.client = Mock()
+        self.scope = {SHOP}
+        self.engine = FinanceOrderDetails(self.client, self.allowed, self.path)
+        self.addCleanup(self.engine.close)
+
+    def allowed(self, member):
+        return set(self.scope) if member.mode == "multi" and member.role == "finance" and member.lingxing_uid == 101 else set()
+
+    def wait_for_terminal(self, member, job_id):
+        for _ in range(100):
+            status = self.engine.status(member, {"action": "status", "job_id": job_id})
+            if status["status"] in {"ready", "failed"}:
+                return status
+            time.sleep(.01)
+        self.fail("export did not finish")
+
+    def test_query_pagination_and_cursor_owner_validation(self):
+        self.client.post_json.side_effect = [response([row(1)], 2), response([row(2)], 2)]
+        first = self.engine.query(OWNER, {**QUERY, "page_size": 1})
+        self.assertEqual(first["items"][0]["platform_order_no"], "000123")
+        self.assertEqual(first["items"][0]["sales_amount"], "-0.123456789012345678")
+        self.assertNotIn("PRIVATE_ONLY", json.dumps(first))
+        self.assertNotIn("msku", first["items"][0])
+        cursor = {"action": "query", "cursor": first["next_cursor"]}
+        with self.assertRaises(LingxingConfigError):
+            self.engine.query(OTHER, cursor)
+        with self.assertRaises(LingxingConfigError):
+            self.engine.query(OWNER, {**cursor, "cursor": cursor["cursor"] + "a"})
+        with self.assertRaises(LingxingConfigError):
+            self.engine.query(OWNER, {**cursor, "start_date": "2026-01-01"})
+        last = self.engine.query(OWNER, cursor)
+        self.assertIsNone(last["next_cursor"])
+        self.assertEqual(last["items"][0]["transaction_type"], "退款")
+        body = self.client.post_json.call_args.args[1]
+        self.assertEqual((body["queryMode"], body["summaryField"], body["sids"], body["pageNum"]), (2, "1", [STORE], 2))
+        self.scope.clear()
+        with self.assertRaises(LingxingConfigError):
+            self.engine.query(OWNER, cursor)
+        self.assertEqual(self.client.post_json.call_count, 2)
+
+    def test_query_rejects_cross_shop_and_malformed_pages(self):
+        cases = [response([dict(row(), storeId="999")], 1), response([row()], None), response([row()], 2)]
+        for payload in cases:
+            with self.subTest(payload=payload), self.assertRaises(LingxingRequestError):
+                self.client.post_json.return_value = payload
+                self.engine.query(OWNER, QUERY)
+        self.client.post_json.return_value = response([], None)
+        self.assertEqual(self.engine.query(OWNER, QUERY)["items"], [])
+
+    def test_query_rechecks_scope_after_response(self):
+        def respond(*args, **kwargs):
+            self.scope.clear()
+            return response([row()], 1)
+        self.client.post_json.side_effect = respond
+        with self.assertRaises(LingxingConfigError):
+            self.engine.query(OWNER, QUERY)
+
+    def test_query_rechecks_after_rate_limit_before_network(self):
+        real = LingxingOpenAPIClient(app_id="TEST_APP_ONLY", app_secret="TEST_SECRET_ONLY")
+        self.engine.client = real
+        with patch.object(real, "_build_public_query", return_value={"access_token": "TEST_TOKEN_ONLY"}), \
+             patch.object(real, "_apply_rate_limit", side_effect=lambda _: self.scope.clear()), \
+             patch("lib.lingxing_openapi.client.urllib.request.urlopen") as send:
+            with self.assertRaises(LingxingConfigError):
+                self.engine.query(OWNER, QUERY)
+            send.assert_not_called()
+
+    def test_export_has_stable_columns_and_preserves_order_and_amount_precision(self):
+        self.client.post_json.return_value = response([row(1), row(2)], 2)
+        job = self.engine.submit(OWNER, EXPORT)
+        status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["row_count"]), ("ready", 2))
+        with self.assertRaises(LingxingConfigError):
+            self.engine.download(OTHER, job["job_id"])
+        self.assertTrue(status["download_path"].endswith(job["job_id"]))
+        with zipfile.ZipFile(self.engine.download(OWNER, job["job_id"])) as workbook:
+            xml = workbook.read("xl/worksheets/sheet1.xml").decode()
+        for value in ("000123", "000567", "-0.123456789012345678", "退款", "=FAKEFORMULA()"):
+            self.assertIn(value, xml)
+        self.assertNotIn("<f>", xml)
+        self.assertNotIn("PRIVATE_ONLY", xml)
+        self.assertEqual(xml.count(">000123</t>"), 2)
+        self.scope.clear()
+        with self.assertRaises(LingxingConfigError):
+            self.engine.download(OWNER, job["job_id"])
+
+    def test_export_rejects_duplicate_or_incomplete_without_artifact(self):
+        for repeated in (True, False):
+            page = [row(i) for i in range(1, 201)]
+            next_row = row(1 if repeated else 201)
+            self.client.post_json.side_effect = [response(page, 201), response([next_row], 201 if repeated else 202)]
+            job = self.engine.submit(OWNER, EXPORT)
+            status = self.wait_for_terminal(OWNER, job["job_id"])
+            self.assertEqual((status["status"], status["row_count"]), ("failed", 0))
+            self.assertNotIn("download_path", status)
+            self.assertFalse(list(self.engine.spool.iterdir()))
+
+    def test_export_partitions_platforms_and_checks_boundary_pages(self):
+        self.scope.add(("10008", "123"))
+        a = response([row(i) for i in range(1, 201)], 201)
+        b = response([row(201)], 201)
+        walmart = response([dict(row(), storeId="123", platformCode="10008")], 1)
+        self.client.post_json.side_effect = [walmart, a, b, a, b]
+        job = self.engine.submit(OWNER, EXPORT)
+        status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["row_count"]), ("ready", 202))
+        bodies = [c.args[1] for c in self.client.post_json.call_args_list]
+        self.assertEqual([x["pageNum"] for x in bodies], [1, 1, 2, 1, 2])
+        for body in bodies:
+            self.assertEqual(body["sids"], ["123"] if body["platformCodes"] == ["10008"] else [STORE])
+
+    def test_export_rechecks_scope_mid_job_and_disallows_role(self):
+        with self.assertRaises(LingxingConfigError):
+            self.engine.submit(OPERATIONS, EXPORT)
+        def revoke(*args, **kwargs):
+            self.scope.clear()
+            return response([row()], 1)
+        self.client.post_json.side_effect = revoke
+        job = self.engine.submit(OWNER, EXPORT)
+        deadline = time.monotonic() + 2
+        while self.engine.jobs[job["job_id"]].status != "failed" and time.monotonic() < deadline:
+            time.sleep(.01)
+        self.assertEqual(self.engine.jobs[job["job_id"]].status, "failed")
+        self.assertFalse(list(self.engine.spool.iterdir()))
+
+    def test_real_http_rejects_other_member_operations_revoked_and_expired_download(self):
+        tokens = self.path / "tokens.json"
+        members = (OWNER, OTHER, OPERATIONS)
+        tokens.write_text(json.dumps({"tokens": [
+            {"id": m.token_id, "token": "test-" + m.token_id, "status": "active", "role": m.role,
+             "lingxing_uid": m.lingxing_uid} for m in members
+        ]}))
+        app = LingxingMCPApplication(Mock())
+        app.finance_orders = self.engine
+        self.client.post_json.return_value = response([row()], 1)
+        job = self.engine.submit(OWNER, EXPORT)
+        path = self.wait_for_terminal(OWNER, job["job_id"])["download_path"]
+        log = io.StringIO()
+        with patch.object(ERPScopeRefresh, "start"), create_http_server(
+            "127.0.0.1", 0, app=app, tokens_file=str(tokens), audit_logger=MCPAuditLogger(stream=log),
+        ) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            def get(member):
+                conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+                try:
+                    headers = {"Authorization": "Bearer test-" + member.token_id} if member else {}
+                    conn.request("GET", path, headers=headers)
+                    r = conn.getresponse()
+                    return r.status, r.getheader("Cache-Control"), r.read()
+                finally:
+                    conn.close()
+            try:
+                http_status, caching, content = get(OWNER)
+                self.assertEqual((http_status, caching, content[:2]), (200, "private, no-store", b"PK"))
+                self.assertEqual([get(m)[0] for m in (OTHER, OPERATIONS, None)], [404, 404, 401])
+                self.scope.clear()
+                self.assertEqual(get(OWNER)[0], 404)
+                self.scope.add(SHOP)
+                self.engine.jobs[job["job_id"]].expires = time.time() - 1
+                self.assertEqual(get(OWNER)[0], 404)
+            finally:
+                server.shutdown()
+                thread.join(5)
+        for value in (job["job_id"], "test-finance-owner", STORE, "000123"):
+            self.assertNotIn(value, log.getvalue())
