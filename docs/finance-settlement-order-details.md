@@ -8,7 +8,7 @@
 | `export` | 指定日期，`scope=stores` 加 `stores=[{platform,store_id},...]`，或明确 `scope=all_authorized`。服务端按平台和每批最多 20 家店铺分页，最多 2 万行、25 MiB，超限或无法核对完整性不生成文件。 |
 | `status` | 指定 `job_id`。完成后返回记录数、平台、同源下载路径和到期时间，不返回逐条明细 JSON。 |
 
-同一财务成员的相同在运行请求复用作业号。网关只保留有界队列和文件；导出时限 15 分钟，完成的文件最长保留 24 小时，网关重启后旧作业号和文件失效。下载复用现有 `GET /mcp`，作业号放在 `X-Mcp-Export-Job` 请求头，不放在 URL，必须用发起成员的 Bearer 鉴权。Codex 可用下述本地脚本，读取已配置的环境变量，不传 Token 参数或裸链接：
+同一财务成员的相同在运行请求复用作业号。网关只保留有界队列和文件；导出时限 15 分钟，完成文件合计最多 100 MiB、最长保留 24 小时，网关重启后旧作业号和文件失效。下载复用现有 `GET /mcp`，作业号放在 `X-Mcp-Export-Job` 请求头，不放在 URL，必须用发起成员的 Bearer 鉴权。Codex 可用下述本地脚本，读取已配置的环境变量，不传 Token 参数或裸链接：
 
 ```text
 python scripts/download_mcp_finance_order_export.py JOB_ID --output settlement-order-details.xlsx

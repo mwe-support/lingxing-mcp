@@ -30,6 +30,7 @@ DOWNLOAD_HEADER = "X-Mcp-Export-Job"
 EXPORT_PROFILE = "multiplatform_settlement_order_details"
 MAX_ROWS = 20_000
 MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_SPOOL_BYTES = 100 * 1024 * 1024
 MAX_JOBS = 32
 MAX_SCOPE_STORES = 100
 STORES_PER_BATCH = 20
@@ -374,7 +375,10 @@ class FinanceOrderDetails:
                             raise incomplete()
                 check()
                 write_records_xlsx(records, temp, profile=EXPORT_PROFILE)
-                if temp.stat().st_size > MAX_FILE_BYTES:
+                size_bytes = temp.stat().st_size
+                if size_bytes > MAX_FILE_BYTES or size_bytes + sum(
+                    file.stat().st_size for file in self.spool.glob("*.xlsx")
+                ) > MAX_SPOOL_BYTES:
                     raise LingxingRequestError("导出文件超过大小限制。", code="finance_orders_limit")
                 check()
                 temp.replace(output)

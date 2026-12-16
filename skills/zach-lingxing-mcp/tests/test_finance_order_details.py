@@ -167,6 +167,11 @@ class FinanceOrderDetailsTests(unittest.TestCase):
             status = self.wait_for_terminal(OWNER, job["job_id"])
         self.assertEqual((status["status"], status["reason"]), ("failed", "finance_orders_limit"))
         self.assertEqual(list(self.engine.spool.iterdir()), [path])
+        with patch("lib.lingxing_openapi.finance_order_details.MAX_SPOOL_BYTES", path.stat().st_size):
+            job = self.engine.submit(OWNER, EXPORT)
+            status = self.wait_for_terminal(OWNER, job["job_id"])
+        self.assertEqual((status["status"], status["reason"]), ("failed", "finance_orders_limit"))
+        self.assertEqual(list(self.engine.spool.iterdir()), [path])
 
     def test_export_partitions_platforms_and_checks_boundary_pages(self):
         self.scope.add(("10008", "123"))
