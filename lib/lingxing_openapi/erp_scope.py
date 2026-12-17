@@ -80,6 +80,7 @@ class ERPScopeRefresh:
         self._max_age = max_age
         self._clock = clock
         self._snapshot: tuple[float, dict[int, tuple[int, ...]]] | None = None
+        self._seller_names: dict[int, str] = {}
         self._ad_snapshot: tuple[float, dict[int, set[int]]] | None = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -186,9 +187,20 @@ class ERPScopeRefresh:
         with self._lock:
             previous = self._snapshot
             self._snapshot = (started, scopes)
+            self._seller_names = {next(iter(sids)): name for name, sids in by_name.items() if len(sids) == 1}
         if previous is None or previous[1] != scopes:
             _LOG.info("erp_scope_refresh_updated active_uid_count=%d", len(scopes))
         return True
+
+    def amazon_store_scope(self, match: AuthMatch) -> dict[int, str]:
+        with self._lock:
+            snapshot, names = self._snapshot, self._seller_names
+        if snapshot is None or self._clock() - snapshot[0] >= self._max_age:
+            raise LingxingConfigError("ERP 权限尚未刷新或已过期，暂不能访问", code="erp_scope_unavailable")
+        sids = snapshot[1].get(match.lingxing_uid)
+        if sids is None or any(sid not in names for sid in sids):
+            raise LingxingConfigError("无法确认当前成员的亚马逊店铺权限", code="erp_scope_changed")
+        return {sid: names[sid] for sid in sids}
 
     def resolve(self, match: AuthMatch) -> AuthMatch:
         if match.lingxing_uid is None:

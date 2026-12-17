@@ -17,6 +17,7 @@ if str(ROOT) not in sys.path:
 
 from lib.lingxing_openapi.client import rate_limit_policy_for_endpoint, rate_limit_runtime_settings  # noqa: E402
 from lib.lingxing_openapi.endpoint_specs import ALL_ENDPOINT_SPECS  # noqa: E402
+from lib.lingxing_openapi.amazon_fbm_orders import TOOL_NAME as AMAZON_FBM_TOOL  # noqa: E402
 from lib.lingxing_openapi.finance_order_details import TOOL_NAME as FINANCE_ORDER_DETAILS_TOOL  # noqa: E402
 from lib.lingxing_openapi.finance_settlement import TOOL_NAME as FINANCE_SETTLEMENT_TOOL  # noqa: E402
 from lib.lingxing_openapi.mcp import (  # noqa: E402
@@ -78,8 +79,9 @@ def build_snapshot() -> dict[str, Any]:
         "tool_count": len(tools),
         "roles": {role: sorted(names) for role, names in sorted(app.role_tool_names.items())},
         "conditionally_visible": {
-            name: "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
-            for name in (FINANCE_SETTLEMENT_TOOL, FINANCE_ORDER_DETAILS_TOOL)
+            **{name: "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
+               for name in (FINANCE_SETTLEMENT_TOOL, FINANCE_ORDER_DETAILS_TOOL)},
+            AMAZON_FBM_TOOL: "Requires HTTP operations role, ERP UID binding and current Amazon store scope.",
         },
         "rate_limit_runtime_settings": rate_limit_runtime_settings(),
         "tools": tools,
@@ -97,6 +99,7 @@ def render_markdown(snapshot: dict[str, Any]) -> str:
         "## Role Allowlists",
         "",
         "These lists show built-in eligibility. The [finance settlement summary](finance-settlement-pilot.md) and [order detail/export](finance-settlement-order-details.md) are disabled by default in code and shown only when enabled and authorized.",
+        "The [Amazon FBM order-management tool](amazon-fbm-orders.md) is eligible only for HTTP operations members with current ERP Amazon store scope.",
         "",
     ]
     for role, names in snapshot["roles"].items():

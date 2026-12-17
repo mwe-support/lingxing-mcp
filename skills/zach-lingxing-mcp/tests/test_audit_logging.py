@@ -21,6 +21,17 @@ from lib.lingxing_openapi.auth import AuthMatch  # noqa: E402
 from lib.lingxing_openapi.mcp import LingxingMCPApplication, _send_json_response, create_http_server  # noqa: E402
 
 
+class _AuditCapture(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.written = threading.Event()
+
+    def write(self, text):
+        count = super().write(text)
+        self.written.set()
+        return count
+
+
 class LingxingMCPAuditTests(unittest.TestCase):
     def test_successful_routine_messages_are_suppressed_but_errors_are_not(self) -> None:
         routine = {"mcp_method": "ping", "outcome": "ok"}
@@ -244,7 +255,7 @@ class LingxingMCPAuditTests(unittest.TestCase):
             thread.join(timeout=5)
 
     def test_http_request_gets_audit_header_and_one_compact_log_line(self) -> None:
-        stream = io.StringIO()
+        stream = _AuditCapture()
         logger = MCPAuditLogger(enabled=True, stream=stream)
         server = create_http_server(
             "127.0.0.1",
@@ -264,6 +275,7 @@ class LingxingMCPAuditTests(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=5) as response:
                 response.read()
                 audit_id = response.headers.get("X-Mcp-Audit-Id")
+            self.assertTrue(stream.written.wait(timeout=5))
             event = json.loads(stream.getvalue().strip())
 
             self.assertEqual(event["audit_id"], audit_id)

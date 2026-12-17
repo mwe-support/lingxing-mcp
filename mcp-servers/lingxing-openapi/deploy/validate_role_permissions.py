@@ -13,6 +13,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lib.lingxing_openapi.auth import AuthMatch  # noqa: E402
+from lib.lingxing_openapi.amazon_fbm_orders import TOOL_NAME as FBM_TOOL  # noqa: E402
+from lib.lingxing_openapi.erp_scope import ERPScopeRefresh  # noqa: E402
 from lib.lingxing_openapi.mcp import (  # noqa: E402
     LingxingMCPApplication,
     OPERATIONS_AD_TOOL_NAMES,
@@ -128,6 +130,14 @@ def main() -> int:
     if denied["result"].get("isError") is not True:
         raise AssertionError("finance role unexpectedly called lingxing_product_performance")
 
+    scope = ERPScopeRefresh(app.service, {101}, clock=lambda: 10.0)
+    scope._snapshot = (10.0, {101: (1,)})
+    scope._seller_names = {1: "example"}
+    app.erp_scope = scope
+    scoped_operations = AuthMatch("multi", "operator-example", "", "operations", 101)
+    assert_equal("ERP-scoped HTTP operations tools", {tool["name"] for tool in app.list_tools(scoped_operations)},
+                 EXPECTED_OPERATIONS | {FBM_TOOL})
+
     os.environ["LINGXING_MCP_ROLE_TOOLS"] = json.dumps({"custom": ["lingxing_seller_lists"]})
     override_app = LingxingMCPApplication()
     assert_equal("custom override includes base tools", tool_names(override_app, "custom"), BASE_TOOLS | {"lingxing_seller_lists"})
@@ -151,6 +161,7 @@ def main() -> int:
                 "ok": True,
                 "minimal_count": len(EXPECTED_MINIMAL),
                 "operations_count": len(EXPECTED_OPERATIONS),
+                "erp_scoped_operations_count": len(EXPECTED_OPERATIONS) + 1,
                 "finance_count": len(EXPECTED_FINANCE),
                 "base_tools": sorted(BASE_TOOLS),
             },

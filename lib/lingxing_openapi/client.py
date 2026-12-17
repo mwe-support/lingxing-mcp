@@ -55,6 +55,8 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     "/erp/sc/data/seller/allMarketplace": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/mws/orders": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/mws/orderDetail": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/erp/sc/routing/order/Order/getOrderList": RateLimitRule(1.0, 1, "openapi_docs"),
+    "/erp/sc/routing/order/Order/getOrderDetail": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/fba_report/shipmentList": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/data/fba_report/receivedInventory": RateLimitRule(1.0, 1, "openapi_docs"),
     "/erp/sc/routing/fba/shipment/boxInfo": RateLimitRule(1.0, 1, "openapi_docs"),

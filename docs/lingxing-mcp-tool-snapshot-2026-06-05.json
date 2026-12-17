@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-16 15:51:11",
+  "generated_at": "2026-12-17 17:25:21",
   "source": "LingxingMCPApplication built-in role defaults",
-  "tool_count": 116,
+  "tool_count": 117,
   "roles": {
     "finance": [
       "lingxing_exp_finance_report_seller",
@@ -86,6 +86,7 @@
       "lingxing_ads_update_sp_keyword",
       "lingxing_ads_update_sp_product_ads",
       "lingxing_ads_update_sp_target",
+      "lingxing_amazon_fbm_orders",
       "lingxing_amazon_listing",
       "lingxing_asin_ads_daily_rollup",
       "lingxing_asin_product_snapshot",
@@ -127,7 +128,8 @@
   },
   "conditionally_visible": {
     "lingxing_multiplatform_settlement_profit": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants.",
-    "lingxing_multiplatform_settlement_profit_order_details": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants."
+    "lingxing_multiplatform_settlement_profit_order_details": "Disabled by default; when enabled, requires the HTTP finance role and current ERP shop grants.",
+    "lingxing_amazon_fbm_orders": "Requires HTTP operations role, ERP UID binding and current Amazon store scope."
   },
   "rate_limit_runtime_settings": {
     "enabled": true,
@@ -3356,6 +3358,109 @@
         },
         "required": [
           "targeting_clauses"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "lingxing_amazon_fbm_orders",
+      "origin": "manual",
+      "category": "manual",
+      "description": "只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。",
+      "required_args": [
+        "action"
+      ],
+      "optional_args": [
+        "sid",
+        "start_time",
+        "end_time",
+        "statuses",
+        "cursor",
+        "length",
+        "order_ref"
+      ],
+      "endpoint": null,
+      "docs_path": null,
+      "rate_limit_endpoints": [
+        "/erp/sc/routing/order/Order/getOrderList",
+        "/erp/sc/routing/order/Order/getOrderDetail"
+      ],
+      "rate_limit_description": "限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。",
+      "rate_limit_policies": [
+        {
+          "endpoint": "/erp/sc/routing/order/Order/getOrderList",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/erp/sc/routing/order/Order/getOrderDetail",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        }
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "detail"
+            ],
+            "description": "读取单店或全部已授权店铺的订单列表，或按订单引用查详情。"
+          },
+          "sid": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "列表可省略以逐店查询全部已授权店铺；详情必须传列表行里的 SID。"
+          },
+          "start_time": {
+            "type": "string",
+            "description": "列表订购时间起点，YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"
+          },
+          "end_time": {
+            "type": "string",
+            "description": "列表订购时间终点。传时间时起止须一起传，跨度不超过 31 天。"
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "enum": [
+                2,
+                3,
+                4,
+                5,
+                6
+              ]
+            },
+            "description": "2 已发货、3 未付款、4 待审核、5 待发货、6 已取消。"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "列表续页游标；单店维持原 SID，全店不传 SID。"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          },
+          "order_ref": {
+            "type": "string",
+            "description": "列表返回的 15 分钟有效订单引用；不是系统单号。"
+          }
+        },
+        "required": [
+          "action"
         ],
         "additionalProperties": false
       }

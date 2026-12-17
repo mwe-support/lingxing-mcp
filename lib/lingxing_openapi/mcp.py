@@ -29,6 +29,7 @@ from .erp_scope import ERPScopeRefresh
 from .errors import LingxingClientError, LingxingConfigError, public_erp_error, scoped_erp_error_view
 from . import finance_settlement
 from . import finance_order_details as finance_orders
+from . import amazon_fbm_orders as fbm_orders
 from .multi_channel_orders import MultiChannelOrderQuery
 from .fba_shipments import FBA_SHIPMENT_ENDPOINTS
 from .fba_shipments import SECTIONS as FBA_SHIPMENT_SECTIONS
@@ -112,6 +113,7 @@ OPERATIONS_TOOL_NAMES = BASE_ROLE_TOOL_NAMES | {
     "lingxing_marketplaces",
     "lingxing_order_details",
     "lingxing_order_lists",
+    fbm_orders.TOOL_NAME,
     "lingxing_asin_product_snapshot",
     "lingxing_product_search",
     "lingxing_fba_warehouse_detail",
@@ -583,6 +585,13 @@ class LingxingMCPApplication:
 
     def _build_tools(self) -> dict[str, ToolDefinition]:
         tools = {
+            fbm_orders.TOOL_NAME: ToolDefinition(
+                name=fbm_orders.TOOL_NAME,
+                description="只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。",
+                input_schema=fbm_orders.SCHEMA,
+                handler=lambda _: self._call_fbm_orders({}, None),
+                rate_limit_endpoints=(fbm_orders.LIST_ENDPOINT, fbm_orders.DETAIL_ENDPOINT),
+            ),
             finance_orders.TOOL_NAME: ToolDefinition(
                 name=finance_orders.TOOL_NAME,
                 description="财务读取授权店铺的多平台结算利润订单明细，或导出 Excel 并查看进度。",
@@ -1373,7 +1382,26 @@ class LingxingMCPApplication:
         if unknown_names:
             sys.stderr.write(f"Ignoring unknown MCP tool names for role {role}: {', '.join(unknown_names)}\n")
         return {name: tool for name, tool in self.tools.items()
-                if name in allowed_names and name not in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME}}
+                if name in allowed_names and name not in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME, fbm_orders.TOOL_NAME}}
+
+    def _fbm_available(self, match: AuthMatch | None) -> bool:
+        return (
+            self.erp_scope is not None and match is not None and match.mode == "multi"
+            and _normalize_role(match.role) == "operations" and match.lingxing_uid is not None
+            and fbm_orders.TOOL_NAME in self.role_tool_names.get("operations", ())
+        )
+
+    def _call_fbm_orders(self, args: dict[str, Any], match: AuthMatch | None) -> dict[str, Any]:
+        if match is None or not self._fbm_available(match):
+            raise fbm_orders.denied()
+
+        def get_scope() -> dict[int, str]:
+            scope = self.erp_scope
+            if scope is None or not self._fbm_available(match):
+                raise fbm_orders.denied()
+            return scope.amazon_store_scope(match)
+
+        return fbm_orders.AmazonFbmOrders(self.service.client, self.report_access).call(match, args, get_scope)
 
     def _finance_settlement_allowed(
         self, match: AuthMatch | None, tool_name: str = finance_settlement.TOOL_NAME,
@@ -1426,7 +1454,10 @@ class LingxingMCPApplication:
             and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES and not auth_match.allowed_sids
         ):
             return finance_tools
-        return [tool.as_mcp_tool() for tool in self._tools_for_auth(auth_match).values()] + finance_tools
+        tools = [tool.as_mcp_tool() for tool in self._tools_for_auth(auth_match).values()] + finance_tools
+        if self._fbm_available(auth_match) and auth_match is not None and auth_match.allowed_sids:
+            tools.append(self.tools[fbm_orders.TOOL_NAME].as_mcp_tool())
+        return tools
 
     def _resolve_erp_scope(self, match: AuthMatch | None) -> AuthMatch | None:
         if self.erp_scope is not None and match is not None and _normalize_role(match.role) in ERP_SCOPED_ROLES:
@@ -1434,6 +1465,8 @@ class LingxingMCPApplication:
         return match
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None, auth_match: AuthMatch | None = None) -> dict[str, Any]:
+        if name == fbm_orders.TOOL_NAME:
+            return self._call_fbm_orders(arguments if arguments is not None else {}, auth_match)
         if name == finance_orders.TOOL_NAME:
             return self._call_finance_orders(arguments if arguments is not None else {}, auth_match)
         if name == finance_settlement.TOOL_NAME:
@@ -1796,7 +1829,7 @@ class LingxingMCPApplication:
                 return self._jsonrpc_result(request_id, self._tool_result(result))
             except Exception as exc:
                 scoped = (isinstance(params, dict) and str(params.get("name") or "").strip()
-                          in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME}
+                          in {finance_settlement.TOOL_NAME, finance_orders.TOOL_NAME, fbm_orders.TOOL_NAME}
                           or auth_match is not None and _normalize_role(auth_match.role) in ERP_SCOPED_ROLES)
                 return self._jsonrpc_result(
                     request_id, self._tool_result(self._tool_error_payload(exc, scoped=scoped), is_error=True),

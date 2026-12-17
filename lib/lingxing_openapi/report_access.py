@@ -12,6 +12,8 @@ from typing import Any
 from .auth import AuthMatch
 from .errors import LingxingConfigError
 
+MAX_REFERENCE_LENGTH = 8192
+
 
 class ReportAccess:
     def __init__(self) -> None:
@@ -22,7 +24,7 @@ class ReportAccess:
         return hmac.digest(self.key, payload.encode("ascii"), "sha256").hex()
 
     def unwrap(self, handle: object, field: str, member: AuthMatch, sid: int) -> str:
-        if not isinstance(handle, str) or len(handle) > 8192 or not handle.isascii():
+        if not isinstance(handle, str) or len(handle) > MAX_REFERENCE_LENGTH or not handle.isascii():
             raise LingxingConfigError("无效的报告标识")
         prefix, _, rest = handle.partition(".")
         payload, _, signature = rest.partition(".")
@@ -44,7 +46,10 @@ class ReportAccess:
                 continue
             if type(upstream_id) not in (str, int) or not str(upstream_id).strip():
                 raise LingxingConfigError("领星返回了无效的报告标识")
-            body = [[member.token_id, member.lingxing_uid, sid, field], str(upstream_id)]
-            payload = base64.urlsafe_b64encode(json.dumps(body, separators=(",", ":")).encode()).decode("ascii")
-            scoped[field] = f"report1.{payload}.{self._signature(payload)}"
+            scoped[field] = self.wrap_value(str(upstream_id), field, member, sid)
         return {**result, "data": scoped}
+
+    def wrap_value(self, value: str, field: str, member: AuthMatch, sid: int) -> str:
+        body = [[member.token_id, member.lingxing_uid, sid, field], value]
+        payload = base64.urlsafe_b64encode(json.dumps(body, separators=(",", ":")).encode()).decode("ascii")
+        return f"report1.{payload}.{self._signature(payload)}"

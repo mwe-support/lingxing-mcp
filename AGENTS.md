@@ -69,6 +69,8 @@ The default-disabled [multiplatform settlement tool](docs/finance-settlement-pil
 
 The [multiplatform settlement order detail tool](docs/finance-settlement-order-details.md) also defaults to off, is independently finance-gated, and uses the same ERP grants. Enforce the member and complete store scope through query pagination, background export, publication, and authenticated download. Do not replace this with a public file link or raw full-response output. Do not treat API or synthetic evidence as ERP web-export reconciliation.
 
+The [Amazon FBM order management tool](docs/amazon-fbm-orders.md) is an ERP-scoped HTTP operations-only read. Its upstream list returns no row SID: use exactly one authorized Amazon SID per upstream request, including all-authorized-store cursors. Its detail endpoint takes only an ERP order number: require a member/UID/store-bound list reference and verify the Amazon shop name and order number again before returning data. Do not route this through the general Amazon or multiplatform order tools.
+
 The production service should expose role-based allowlists, not all registered tools. The current expected `minimal` role set is:
 
 ```text

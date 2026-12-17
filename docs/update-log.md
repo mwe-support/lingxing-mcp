@@ -2,6 +2,14 @@
 
 This log records MCP tool-surface changes. Each entry must list added tools, removed tools, built-in role allowlist changes, production `LINGXING_MCP_ROLE_TOOLS` changes when touched, and validation results.
 
+## 2026-12-17: Amazon FBM Order Management for Operations
+
+- Added `lingxing_amazon_fbm_orders`, an Amazon-only read tool for the ERP order-management list and detail. Removed no tools.
+- Built-in role eligibility: ERP-scoped HTTP `operations` +1. Deployment updates only `LINGXING_MCP_ROLE_TOOLS.operations` (+1); finance, minimal, custom roles, member tokens and ERP UID bindings are unchanged.
+- List by one SID or traverse current ERP-authorized Amazon shops with a signed cursor. If both dates are omitted, use the Beijing calendar day; if supplied, both are required. Bounded single-shop upstream pages return row SIDs; totals are final only when the complete scope is scanned.
+- Detail requires the signed member/UID/store/time-bound reference and matching SID. Cross-store, cross-member, expired or unverifiable results are refused. No writes, multiplatform data, buyer messages, comments, profit fields or attachments are exposed.
+- Validation: 178 offline tests and role-policy verification passed. Isolated HTTP tests confirmed real list-to-detail calls and negative permissions, and a single logical default query completed a 149-shop authorized scope. See the [API and deployment contract](amazon-fbm-orders.md).
+
 ## 2026-12-16: eBay and AliExpress Order Settlement Support
 
 - Added and removed tools: none. Expanded `lingxing_multiplatform_settlement_profit_order_details` query and Excel export with eBay (`10003`) and AliExpress (`10005`) via the same v2 settlement endpoint.

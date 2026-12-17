@@ -284,7 +284,7 @@ class TestFinanceSettlement(unittest.TestCase):
                             conn.close()
 
                     try:
-                        for role, expected in (("finance", 22 + enabled), ("operations", 77)):
+                        for role, expected in (("finance", 22 + enabled), ("operations", 78)):
                             tools = {tool["name"] for tool in rpc(role, "tools/list")["tools"]}
                             self.assertEqual(len(tools), expected)
                             self.assertEqual(TOOL_NAME in tools, enabled and role == "finance")
