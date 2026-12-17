@@ -8,7 +8,7 @@ This log records MCP tool-surface changes. Each entry must list added tools, rem
 - Built-in role eligibility: ERP-scoped HTTP `operations` +1. Deployment updates only `LINGXING_MCP_ROLE_TOOLS.operations` (+1); finance, minimal, custom roles, member tokens and ERP UID bindings are unchanged.
 - List by one SID or traverse current ERP-authorized Amazon shops with a signed cursor. If both dates are omitted, use the Beijing calendar day; if supplied, both are required. Bounded single-shop upstream pages return row SIDs; totals are final only when the complete scope is scanned.
 - Detail requires the signed member/UID/store/time-bound reference and matching SID. Cross-store, cross-member, expired or unverifiable results are refused. No writes, multiplatform data, buyer messages, comments, profit fields or attachments are exposed.
-- Validation: 178 offline tests and role-policy verification passed. Isolated HTTP tests confirmed real list-to-detail calls and negative permissions, and a single logical default query completed a 149-shop authorized scope. See the [API and deployment contract](amazon-fbm-orders.md).
+- Validation: 184 offline tests and role-policy verification passed. Release review follow-ups cover nonadjacent page repeats, explicit pagination bounds, no-store denial, in-flight reference expiry, string identifiers and oversized audit redaction. Isolated HTTP tests confirmed real list-to-detail calls and negative permissions, and a single logical default query completed a 149-shop authorized scope. See the [API and deployment contract](amazon-fbm-orders.md).
 
 ## 2026-12-16: eBay and AliExpress Order Settlement Support
 

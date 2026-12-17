@@ -20,9 +20,10 @@ LIST_ENDPOINT = "/erp/sc/routing/order/Order/getOrderList"
 DETAIL_ENDPOINT = "/erp/sc/routing/order/Order/getOrderDetail"
 REFERENCE_TTL = 15 * 60
 MAX_SHOP_REQUESTS_PER_CALL = 5
+MAX_PAGES_PER_SHOP = 1000
 _REFERENCE_KIND = "amazon_fbm_order"
-_PAGE_KIND = "amazon_fbm_page"
-_ALL_PAGE_KIND = "amazon_fbm_all_page"
+_PAGE_KIND = "amazon_fbm_page_v2"
+_ALL_PAGE_KIND = "amazon_fbm_all_page_v2"
 _ORDER_NUMBER = re.compile(r"[1-9][0-9]{0,39}")
 _TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 _BEIJING_TIME = timezone(timedelta(hours=8))
@@ -38,6 +39,7 @@ _DETAIL_FIELDS = (
     "logistics_freight", "logistics_freight_currency_code",
 )
 _ITEM_FIELDS = ("platform_order_id", "order_item_no", "MSKU", "sku", "product_name", "quality")
+_ITEM_ID_FIELDS = ("platform_order_id", "order_item_no", "MSKU", "sku")
 
 SCHEMA = {
     "type": "object",
@@ -87,6 +89,14 @@ def _scalar(value: Any) -> str | int | None:
 
 def _project(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
     return {name: _scalar(row[name]) for name in fields if name in row}
+
+
+def _project_item(row: dict[str, Any]) -> dict[str, Any]:
+    item = _project(row, _ITEM_FIELDS)
+    for name in _ITEM_ID_FIELDS:
+        if item.get(name) is not None:
+            item[name] = str(item[name])
+    return item
 
 
 def _time(value: Any, *, end: bool = False) -> datetime:
@@ -155,6 +165,12 @@ class AmazonFbmOrders:
     def __init__(self, client: Any, access: ReportAccess, *, clock: Callable[[], float] = time.time):
         self.client, self.access, self.clock = client, access, clock
 
+    def _wrap_cursor(self, state: list[Any], kind: str, member: AuthMatch, sid: int) -> str:
+        cursor = self.access.wrap_value(json.dumps(state, separators=(",", ":")), kind, member, sid)
+        if len(cursor) > MAX_REFERENCE_LENGTH:
+            raise _scope_limit()
+        return cursor
+
     def _list_state(
         self, member: AuthMatch, sid: int, shop: str, args: dict[str, Any],
     ) -> tuple[dict[str, Any], int | None, set[str]]:
@@ -163,18 +179,18 @@ class AmazonFbmOrders:
         try:
             if set(args) != {"action", "sid", "cursor"}:
                 raise ValueError("Cursor must be used alone")
-            body, pinned_shop, total, previous, expires = json.loads(
+            body, pinned_shop, total, history, expires = json.loads(
                 self.access.unwrap(args["cursor"], _PAGE_KIND, member, sid),
             )
             if pinned_shop != shop or type(expires) is not int or expires <= self.clock():
                 raise ValueError("Expired or changed store")
-            return body, total, set(previous)
+            return body, total, set(history)
         except (LingxingConfigError, TypeError, ValueError):
             raise invalid() from None
 
     def _fetch_page(
         self, member: AuthMatch, sid: int, shop: str, body: dict[str, Any],
-        expected_total: int | None, previous: set[str],
+        expected_total: int | None, history: set[str],
     ) -> tuple[dict[str, Any], list[str]]:
         payload = self.client.post_json(LIST_ENDPOINT, body, parse_float=Decimal)
         try:
@@ -204,25 +220,29 @@ class AmazonFbmOrders:
                 formatted.append(data)
         except (AttributeError, KeyError, TypeError, ValueError):
             raise _unverified() from None
-        if expected_total is not None and (total != expected_total or previous & fingerprints):
+        if expected_total is not None and (total != expected_total or history & fingerprints):
             raise LingxingRequestError("上游分页已变化，请缩短时间范围并从首页重查。", code="fbm_order_page_changed")
         has_more = page * length < total
-        return {"items": formatted, "total": total, "page": page, "length": length, "has_more": has_more}, sorted(fingerprints)
+        return {"items": formatted, "total": total, "page": page, "length": length, "has_more": has_more}, sorted(history | fingerprints)
 
     def _list(self, member: AuthMatch, sid: int, shop: str, args: dict[str, Any]) -> dict[str, Any]:
-        body, expected_total, previous = self._list_state(member, sid, shop, args)
-        data, fingerprints = self._fetch_page(member, sid, shop, body, expected_total, previous)
+        body, expected_total, history = self._list_state(member, sid, shop, args)
+        data, seen = self._fetch_page(member, sid, shop, body, expected_total, history)
         data.update({"start_time": body["start_time"], "end_time": body["end_time"]})
         data["next_cursor"] = None
-        if data["has_more"] and body["page"] < 1000:
-            state = [{**body, "page": body["page"] + 1}, shop, data["total"], fingerprints, int(self.clock()) + REFERENCE_TTL]
-            data["next_cursor"] = self.access.wrap_value(json.dumps(state, separators=(",", ":")), _PAGE_KIND, member, sid)
+        if data["has_more"]:
+            if body["page"] >= MAX_PAGES_PER_SHOP:
+                raise _scope_limit()
+            state = [{**body, "page": body["page"] + 1}, shop, data["total"], seen, int(self.clock()) + REFERENCE_TTL]
+            data["next_cursor"] = self._wrap_cursor(state, _PAGE_KIND, member, sid)
         return data
 
     def _list_all(
         self, member: AuthMatch, args: dict[str, Any], get_scope: Callable[[], dict[int, str]],
     ) -> dict[str, Any]:
         shops = get_scope()
+        if not shops:
+            raise denied()
         if "cursor" in args:
             try:
                 if set(args) != {"action", "cursor"}:
@@ -252,14 +272,14 @@ class AmazonFbmOrders:
                     if index >= len(sids):
                         break
                     sid = sids[index]
-                    page, expected_total, previous = pending if pending is not None else (1, None, [])
+                    page, expected_total, history = pending if pending is not None else (1, None, [])
                     body = {**filters, "sid": str(sid), "page": page}
-                    data, fingerprints = self._fetch_page(member, sid, shops[sid], body, expected_total, set(previous))
+                    data, seen = self._fetch_page(member, sid, shops[sid], body, expected_total, set(history))
                     items = data["items"]
                     if data["has_more"]:
-                        if page >= 1000:
+                        if page >= MAX_PAGES_PER_SHOP:
                             raise _scope_limit()
-                        pending = [page + 1, data["total"], fingerprints]
+                        pending = [page + 1, data["total"], seen]
                     else:
                         done_total += data["total"]
                         index += 1
@@ -273,15 +293,15 @@ class AmazonFbmOrders:
         cursor = None
         if has_more:
             state = [sids, fingerprint, filters, index, done_total, pending, int(self.clock()) + REFERENCE_TTL]
-            cursor = self.access.wrap_value(json.dumps(state, separators=(",", ":")), _ALL_PAGE_KIND, member, 0)
-            if len(cursor) > MAX_REFERENCE_LENGTH:
-                raise _scope_limit()
+            cursor = self._wrap_cursor(state, _ALL_PAGE_KIND, member, 0)
         return {"items": items, "scope": "all_authorized", "total": None if has_more else done_total,
                 "store_count": len(sids), "completed_store_count": index, "length": filters["length"],
                 "start_time": filters["start_time"], "end_time": filters["end_time"],
                 "has_more": has_more, "next_cursor": cursor}
 
-    def _detail(self, member: AuthMatch, sid: int, shop: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _detail(
+        self, member: AuthMatch, sid: int, shop: str, args: dict[str, Any], recheck_scope: Callable[[], None],
+    ) -> dict[str, Any]:
         try:
             if set(args) != {"action", "sid", "order_ref"}:
                 raise ValueError("Invalid detail filters")
@@ -291,7 +311,17 @@ class AmazonFbmOrders:
             number = _order_number(number)
         except (LingxingConfigError, TypeError, ValueError):
             raise invalid() from None
-        payload = self.client.post_json(DETAIL_ENDPOINT, {"order_number": number}, parse_float=Decimal)
+        def recheck_reference() -> None:
+            recheck_scope()
+            if expires <= self.clock():
+                raise invalid()
+
+        recheck_reference()
+        with openapi_request_guard(recheck_reference):
+            try:
+                payload = self.client.post_json(DETAIL_ENDPOINT, {"order_number": number}, parse_float=Decimal)
+            finally:
+                recheck_reference()
         try:
             row = payload["data"]
             _verify_row(row, sid, shop, detail=True)
@@ -302,7 +332,7 @@ class AmazonFbmOrders:
                 raise ValueError("Invalid order items")
             data = _project(row, _DETAIL_FIELDS)
             data["order_number"] = number
-            data["items"] = [_project(item, _ITEM_FIELDS) for item in items]
+            data["items"] = [_project_item(item) for item in items]
             return data
         except (AttributeError, KeyError, TypeError, ValueError):
             raise _unverified() from None
@@ -332,7 +362,7 @@ class AmazonFbmOrders:
                 raise denied()
         with scoped_erp_error_view(), openapi_request_budget(30, cached_token_only=True), openapi_request_guard(recheck):
             try:
-                data = self._list(member, sid, shop, args) if action == "list" else self._detail(member, sid, shop, args)
+                data = self._list(member, sid, shop, args) if action == "list" else self._detail(member, sid, shop, args, recheck)
             finally:
                 recheck()
         return {"ok": True, "data": data, "meta": {"sid": sid, "action": action}, "warnings": []}

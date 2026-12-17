@@ -154,7 +154,7 @@ def build_audit_event(
     else:
         event.update(_request_metadata(body))
     event.update(_response_metadata(status, payload))
-    if event.get("tool") in {FINANCE_SETTLEMENT_TOOL, FINANCE_ORDER_DETAILS_TOOL, AMAZON_FBM_TOOL}:
+    if len(body) > MAX_AUDIT_BODY_BYTES or event.get("tool") in {FINANCE_SETTLEMENT_TOOL, FINANCE_ORDER_DETAILS_TOOL, AMAZON_FBM_TOOL}:
         for field in ("role", "request_bytes", "response_bytes", "record_count", "returned_count", "tool_count"):
             event.pop(field, None)
     if not delivered:

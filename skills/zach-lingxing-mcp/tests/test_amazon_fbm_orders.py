@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from lib.lingxing_openapi.amazon_fbm_orders import (
     DETAIL_ENDPOINT, LIST_ENDPOINT, MAX_SHOP_REQUESTS_PER_CALL, TOOL_NAME, AmazonFbmOrders,
 )
-from lib.lingxing_openapi.audit import MCPAuditLogger, build_audit_event
+from lib.lingxing_openapi.audit import MAX_AUDIT_BODY_BYTES, MCPAuditLogger, build_audit_event
 from lib.lingxing_openapi.auth import AuthMatch
 from lib.lingxing_openapi.client import LingxingOpenAPIClient
 from lib.lingxing_openapi.erp_scope import ACCOUNT_LIST, SELLER_LIST, ERPScopeRefresh
@@ -176,6 +176,91 @@ class AmazonFbmOrdersTests(unittest.TestCase):
         result = self.rpc(request)["structuredContent"]["data"]
         self.assertEqual((result["page"], result["has_more"], result["next_cursor"]), (2, False, None))
         self.assertEqual(self.client.post_json.call_args.args[1]["page"], 2)
+
+    def test_cursor_rejects_duplicates_from_nonadjacent_pages_in_both_modes(self):
+        self.enable()
+        for selection in ({"sid": SHOP}, {}):
+            with self.subTest(selection=selection):
+                first, second = list_page(), list_page()
+                first["total"] = second["total"] = 3
+                second["data"][0]["order_number"] = str(int(NUM) + 1)
+                self.client.post_json.side_effect = [first, second, first]
+                a = self.rpc({**ALL, **selection, "length": 1})["structuredContent"]["data"]
+                b = self.rpc({"action": "list", **selection, "cursor": a["next_cursor"]})["structuredContent"]["data"]
+                r = self.rpc({"action": "list", **selection, "cursor": b["next_cursor"]})
+                self.assertTrue(r["isError"])
+                self.assertEqual(r["structuredContent"]["error"]["code"], "fbm_order_page_changed")
+                self.assertNotIn("data", r["structuredContent"])
+
+    def test_list_fails_when_page_or_history_capacity_would_truncate(self):
+        self.enable()
+        first = list_page()
+        first["total"] = 2
+        self.client.post_json.return_value = first
+        for selection in ({"sid": SHOP}, {}):
+            for limit in ("MAX_PAGES_PER_SHOP", "MAX_REFERENCE_LENGTH"):
+                with self.subTest(selection=selection, limit=limit), patch(
+                    f"lib.lingxing_openapi.amazon_fbm_orders.{limit}", 1,
+                ):
+                    r = self.rpc({**ALL, **selection, "length": 1})
+                    self.assertTrue(r["isError"])
+                    self.assertEqual(r["structuredContent"]["error"]["code"], "fbm_order_scope_limit")
+                    self.assertNotIn("data", r["structuredContent"])
+
+    def test_empty_authorized_scope_is_not_a_successful_empty_order_list(self):
+        self.enable()
+        self.scope._snapshot = (self.now, {101: ()})
+        self.assertNotIn(TOOL_NAME, {t["name"] for t in self.app.list_tools(MEMBER)})
+        r = self.rpc(ALL)
+        self.assertTrue(r["isError"])
+        self.assertEqual(r["structuredContent"]["error"]["code"], "fbm_order_denied")
+        self.client.post_json.assert_not_called()
+
+    def test_detail_expiry_blocks_after_limiter_wait_and_after_response(self):
+        engine = AmazonFbmOrders(self.client, ReportAccess(), clock=lambda: self.now)
+        scope = lambda: {SHOP: "alpha us"}
+        self.client.post_json.return_value = list_page()
+        ref = engine.call(MEMBER, ARGS, scope)["data"]["items"][0]["order_ref"]
+        q = {"action": "detail", "sid": SHOP, "order_ref": ref}
+        real = LingxingOpenAPIClient(app_id="TEST_APP", app_secret="TEST_SECRET")
+        engine.client = real
+        def elapsed(*_):
+            self.now += 2
+        self.now = 1899.0
+        with patch.object(real, "_build_public_query", return_value={"access_token": "TEST_TOKEN"}), \
+             patch.object(real, "_apply_rate_limit", side_effect=elapsed), \
+             patch("lib.lingxing_openapi.client.urllib.request.urlopen") as transport:
+            with self.assertRaisesRegex(LingxingConfigError, "fbm_order_invalid"):
+                engine.call(MEMBER, q, scope)
+            transport.assert_not_called()
+
+        self.now = 1899.0
+        engine.client = self.client
+        def late_response(*args, **kwargs):
+            elapsed()
+            return detail()
+        self.client.post_json.side_effect = late_response
+        with self.assertRaisesRegex(LingxingConfigError, "fbm_order_invalid"):
+            engine.call(MEMBER, q, scope)
+
+    def test_detail_keeps_long_numeric_order_item_ids_as_text(self):
+        ref = self.reference()
+        payload = detail()
+        value = 12345678901234567890
+        payload["data"]["order_item"][0].update({"platform_order_id": value, "order_item_no": value})
+        self.client.post_json.return_value = payload
+        row = self.rpc({"action": "detail", "sid": SHOP, "order_ref": ref})["structuredContent"]["data"]["items"][0]
+        self.assertEqual((row["platform_order_id"], row["order_item_no"], row["quality"]), (str(value), str(value), 2))
+
+    def test_oversized_request_audit_minimizes_fields_without_parsing_tool(self):
+        body = json.dumps({"method": "tools/call", "params": {"name": TOOL_NAME}}).encode()
+        body += b" " * MAX_AUDIT_BODY_BYTES
+        event = build_audit_event(audit_id="test", auth_match=MEMBER, body=body, status=200,
+                                  payload={"result": {"structuredContent": {"data": {"record_count": 2}}}},
+                                  duration_ms=4, response_bytes=1024, delivered=True)
+        self.assertEqual(event["mcp_method"], "oversized_request")
+        for key in ("tool", "role", "request_bytes", "response_bytes", "record_count"):
+            self.assertNotIn(key, event)
 
     def test_all_scope_keeps_filters_and_pages_single_shops_without_widening(self):
         self.enable()
