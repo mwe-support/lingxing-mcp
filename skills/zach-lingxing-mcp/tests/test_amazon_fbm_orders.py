@@ -240,13 +240,52 @@ class AmazonFbmOrdersTests(unittest.TestCase):
                 changed["data"]["list"][0]["store_id"] = "9901"
                 self.client.post_json.side_effect = [changed]
                 self.assertTrue(self.rpc(nxt)["isError"])
-                page = indexed(shipped(second))
-                page["data"]["total"] = "2"
+                changed_page = indexed(shipped(), shipped("999999999999999999"))
+                self.client.post_json.side_effect = [directory(), changed_page]
+                error = self.rpc(nxt)["structuredContent"]["error"]
+                self.assertEqual(error["code"], "fbm_order_page_changed")
+                page = indexed(shipped(second), shipped())
                 self.client.post_json.side_effect = [directory(), page, native(second)]
                 final = self.rpc(nxt)["structuredContent"]["data"]
-                self.assertEqual(self.client.post_json.call_args_list[-2].args[1]["offset"], 1)
+                self.assertEqual(self.client.post_json.call_args_list[-2].args[1]["offset"], 0)
                 self.assertEqual((final["time_type"], final["total"], final["has_more"]), ("delivery_time", 2, False))
                 self.assertEqual(final["items"][0]["order_number"], second)
+
+    def test_delivery_shuffled_batches_cross_boundaries_without_gaps(self):
+        self.enable()
+        self.scope._snapshot = (self.now, {101: (SHOP,)})
+        numbers = [str(int(NUM) + i) for i in range(151)]
+        for single in (True, False):
+            offsets = []
+            def upstream(path, body, **kwargs):
+                if path == STORE_ENDPOINT:
+                    return directory()
+                if path == DELIVERY_ENDPOINT:
+                    offset = body["offset"]
+                    batch = numbers[offset:offset + 100]
+                    if offset in offsets:
+                        batch.reverse()
+                    offsets.append(offset)
+                    page = indexed(*(shipped(n) for n in batch))
+                    page["data"]["total"] = str(len(numbers))
+                    return page
+                begin = (body["page"] - 1) * 100
+                return {**native(*numbers[begin:begin + 100]), "total": len(numbers)}
+            self.client.post_json.side_effect = upstream
+            args = {**DELIVERY, "length": 51}
+            if not single:
+                del args["sid"]
+            found = []
+            for _ in range(3):
+                result = self.rpc(args)["structuredContent"]["data"]
+                found.extend(row["order_number"] for row in result["items"])
+                args = {"action": "list", "cursor": result["next_cursor"]}
+                if single:
+                    args["sid"] = SHOP
+            self.assertEqual(offsets, [0, 0, 100, 100])
+            self.assertEqual(found, numbers)
+            self.assertFalse(result["has_more"])
+            self.assertEqual(result["total"], 151)
 
     def test_delivery_native_pagination_and_empty_store(self):
         self.enable()
@@ -272,7 +311,7 @@ class AmazonFbmOrdersTests(unittest.TestCase):
         self.assertEqual(result["error"]["code"], "fbm_reconciliation_limit")
         self.assertNotIn("data", result)
 
-    def test_delivery_splits_distant_purchase_days_preserving_index_order(self):
+    def test_delivery_splits_distant_purchase_days_preserving_stable_order(self):
         self.enable()
         second = str(int(NUM) + 1)
         recent = {**shipped(second), "global_purchase_time": timestamp("2026-12-14 12:34:56")}
@@ -280,7 +319,7 @@ class AmazonFbmOrdersTests(unittest.TestCase):
         page["data"][0]["purchase_time"] = "2026-12-14 12:34:56"
         self.client.post_json.side_effect = [directory(), indexed(recent, shipped()), native(NUM), page]
         rows = self.rpc(DELIVERY)["structuredContent"]["data"]["items"]
-        self.assertEqual([r["order_number"] for r in rows], [second, NUM])
+        self.assertEqual([r["order_number"] for r in rows], [NUM, second])
         self.assertEqual(self.client.post_json.call_args.args[1]["start_time"], "2026-12-14 12:34:56")
 
     def test_delivery_rejects_invalid_unsliced_tail_before_exposing_totals(self):
@@ -340,7 +379,7 @@ class AmazonFbmOrdersTests(unittest.TestCase):
         last["data"][0]["purchase_time"] = "2026-10-01 15:00:00"
         self.client.post_json.side_effect = [directory(), indexed(shipped(), second), busy, native(NUM), last]
         data = self.rpc(DELIVERY)["structuredContent"]["data"]
-        self.assertEqual([r["order_number"] for r in data["items"]], [NUM, "777"])
+        self.assertEqual([r["order_number"] for r in data["items"]], ["777", NUM])
         windows = [(c.args[1]["start_time"], c.args[1]["end_time"]) for c in self.client.post_json.call_args_list[2:]]
         early, late = "2026-10-01 10:00:00", "2026-10-01 15:00:00"
         self.assertEqual(windows, [(early, late), (early, early), (late, late)])

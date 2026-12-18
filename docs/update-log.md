@@ -4,6 +4,8 @@ This log records MCP tool-surface changes. Each entry must list added tools, rem
 
 ## 2026-12-18: Amazon FBM delivery-time filtering
 
+- Pagination follow-up: an HTTP check detected shuffled ERP index rows. Read aligned 100-row batches, sort within each batch, and bind a digest for partial-batch continuation. Changing membership still fails closed. No tools, role grants or production role overrides changed. Validation: 198 offline tests passed; isolated live runs at page lengths 2, 1, 3 and 2 yielded the same four orders in the same order.
+
 - Added tools: none. Removed tools: none. Built-in role allowlists and production `LINGXING_MCP_ROLE_TOOLS`: unchanged. The existing `lingxing_amazon_fbm_orders` remains restricted to scoped HTTP operations members.
 - List accepts `time_type`: default `purchase_time` or ERP `delivery_time` for shipped orders only. Reconcile Amazon-only ERP shipment candidates against the native FBM list before issuing detail references. See [filters and limits](amazon-fbm-orders.md).
 - Review fixes: verify every returned shipment candidate before exposing counts, pin the complete authorized shop mapping across pages, and reconcile exact purchase seconds with bounded splitting for busy periods.

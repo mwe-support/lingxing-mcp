@@ -77,6 +77,10 @@ def _unverified() -> LingxingRequestError:
     return LingxingRequestError("无法验证亚马逊自发货订单的店铺归属或响应格式。", code="fbm_order_unverified")
 
 
+def _page_changed() -> LingxingRequestError:
+    return LingxingRequestError("上游分页已变化，请缩短时间范围并从首页重查。", code="fbm_order_page_changed")
+
+
 def _order_number(value: Any) -> str:
     if type(value) not in (int, str) or not _ORDER_NUMBER.fullmatch(str(value)):
         raise ValueError("Invalid ERP order number")
@@ -254,30 +258,62 @@ class AmazonFbmOrders:
         body["pinned_store"] = identity[1]
         length = body["length"]
         offset = (body["page"] - 1) * length
+        # Lingxing can shuffle the same result between calls. Only advance by
+        # full upstream batches; slice a canonical order within each batch.
+        block_start = offset - offset % DELIVERY_PAGE_SIZE
+        selected: dict[str, str] = {}
+        deliveries: dict[str, str] = {}
+        pinned = body.pop("block_digest", None)
+        total = None
+        while block_start < offset + length:
+            block, count = self._delivery_batch(sid, shop, body, block_start)
+            if total is not None and total != count:
+                raise _page_changed()
+            total = count
+            digest = hashlib.sha256(json.dumps(block, separators=(",", ":")).encode("ascii")).hexdigest()
+            if block_start < offset and pinned != digest:
+                raise _page_changed()
+            for position, (number, delivered, purchased) in enumerate(block, block_start):
+                if number in deliveries:
+                    raise _page_changed()
+                deliveries[number] = delivered
+                if offset <= position < offset + length:
+                    selected[number] = purchased
+            block_start += DELIVERY_PAGE_SIZE
+            if offset + length < min(block_start, total):
+                body["block_digest"] = digest
+            if block_start >= total:
+                break
+        if total is None or len(selected) != min(length, max(0, total - offset)):
+            raise _unverified()
+        return self._resolve_purchases(sid, shop, selected), total, deliveries
+
+    def _delivery_batch(self, sid: int, shop: str, body: dict[str, Any],
+                        offset: int) -> tuple[list[tuple[str, str, str]], int]:
         start, end = body["start_time"], body["end_time"]
         data = self.client.post_json(DELIVERY_ENDPOINT, {
-            "platform_code": [10001], "store_id": [identity[1]], "order_status": 6, "include_delete": False,
+            "platform_code": [10001], "store_id": [body["pinned_store"]], "order_status": 6, "include_delete": False,
             "date_type": "global_delivery_time", "offset": offset, "length": DELIVERY_PAGE_SIZE,
             "start_time": int(_time(start).replace(tzinfo=_BEIJING_TIME).timestamp()) - 1,
             "end_time": int(_time(end).replace(tzinfo=_BEIJING_TIME).timestamp()) + 1,
         })["data"]
         candidates, total = _checked_page(data["list"], data["total"], offset, DELIVERY_PAGE_SIZE)
-        deliveries: dict[str, str] = {}
-        purchases: dict[str, str] = {}
+        seen: set[str] = set()
+        block = []
         # total/has_more describe the whole result, not just the MCP slice.
         for row in candidates:
             _verify_row(row, sid, shop)
             number = _order_number(row["global_order_no"])
             delivered = _erp_time(row["global_delivery_time"])
-            if (str(row["store_id"]) != identity[1] or row.get("store_name", shop).strip().casefold() != shop
+            if (str(row["store_id"]) != body["pinned_store"] or row.get("store_name", shop).strip().casefold() != shop
                     or str(row.get("platform_code", 10001)) != "10001"
                     or str(row["status"]) != "6" or str(row["delivery_type"]) != "2"
-                    or not start <= delivered <= end or number in deliveries):
+                    or not start <= delivered <= end or number in seen):
                 raise _unverified()
-            deliveries[number] = delivered
-            purchases[number] = _erp_time(row["global_purchase_time"])
-        selected = dict(list(purchases.items())[:length])
-        return self._resolve_purchases(sid, shop, selected), total, deliveries
+            seen.add(number)
+            block.append((number, delivered, _erp_time(row["global_purchase_time"])))
+        block.sort(key=lambda item: (item[1], int(item[0])))
+        return block, total
 
     def _resolve_purchases(self, sid: int, shop: str, purchases: dict[str, str]) -> list[dict[str, Any]]:
         # Resolve only the index hits against the native FBM list. Never use the
@@ -368,7 +404,7 @@ class AmazonFbmOrders:
         except (AttributeError, KeyError, TypeError, ValueError):
             raise _unverified() from None
         if expected_total is not None and (total != expected_total or history & fingerprints):
-            raise LingxingRequestError("上游分页已变化，请缩短时间范围并从首页重查。", code="fbm_order_page_changed")
+            raise _page_changed()
         has_more = page * length < total
         return {"items": formatted, "total": total, "page": page, "length": length, "has_more": has_more}, sorted(history | fingerprints)
 
@@ -428,14 +464,18 @@ class AmazonFbmOrders:
                     if index >= len(sids):
                         break
                     sid = sids[index]
-                    page, expected_total, history = pending if pending is not None else (1, None, [])
+                    page, expected_total, history = pending[:3] if pending is not None else (1, None, [])
                     body = {**filters, "sid": str(sid), "page": page}
+                    if pending and len(pending) == 4:
+                        body["block_digest"] = pending[3]
                     data, seen = self._fetch_page(member, sid, shops[sid], body, expected_total, set(history), directory)
                     items = data["items"]
                     if data["has_more"]:
                         if page >= MAX_PAGES_PER_SHOP:
                             raise _scope_limit()
                         pending = [page + 1, data["total"], seen]
+                        if "block_digest" in body:
+                            pending.append(body["block_digest"])
                     else:
                         done_total += data["total"]
                         index += 1
