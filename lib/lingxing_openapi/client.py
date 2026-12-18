@@ -70,6 +70,7 @@ KNOWN_RATE_LIMIT_RULES: dict[str, RateLimitRule] = {
     "/basicOpen/finance/profitReport/order/transcation/list": RateLimitRule(1.0, 1, "openapi_docs"),
     "/basicOpen/finance/settlement/profitList": RateLimitRule(1.0, 1, "conservative"),
     "/pb/mp/shop/v2/getSellerList": RateLimitRule(1.0, 1, "conservative"),
+    "/pb/mp/order/v2/list": RateLimitRule(10.0, 10, "openapi_docs"),
     "/basicOpen/openapi/salesOrder/multi-channel/list/transaction": RateLimitRule(1.0, 1, "openapi_docs"),
     # Official capacity is 10; retain the existing conservative production queue.
     "/basicOpen/baseData/account/list": RateLimitRule(1.0, 1, "conservative"),

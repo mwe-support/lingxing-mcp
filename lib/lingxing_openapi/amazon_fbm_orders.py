@@ -18,6 +18,10 @@ from .report_access import MAX_REFERENCE_LENGTH, ReportAccess
 TOOL_NAME = "lingxing_amazon_fbm_orders"
 LIST_ENDPOINT = "/erp/sc/routing/order/Order/getOrderList"
 DETAIL_ENDPOINT = "/erp/sc/routing/order/Order/getOrderDetail"
+STORE_ENDPOINT = "/pb/mp/shop/v2/getSellerList"
+DELIVERY_ENDPOINT = "/pb/mp/order/v2/list"
+MAX_RECONCILIATION_PAGES = 10
+DELIVERY_PAGE_SIZE = 100  # The ERP index rejects some valid MCP lengths (e.g. 2 and 10).
 REFERENCE_TTL = 15 * 60
 MAX_SHOP_REQUESTS_PER_CALL = 5
 MAX_PAGES_PER_SHOP = 1000
@@ -46,8 +50,10 @@ SCHEMA = {
     "properties": {
         "action": {"type": "string", "enum": ["list", "detail"], "description": "读取单店或全部已授权店铺的订单列表，或按订单引用查详情。"},
         "sid": {"type": "integer", "minimum": 1, "description": "列表可省略以逐店查询全部已授权店铺；详情必须传列表行里的 SID。"},
-        "start_time": {"type": "string", "description": "列表订购时间起点，YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"},
-        "end_time": {"type": "string", "description": "列表订购时间终点。传时间时起止须一起传，跨度不超过 31 天。"},
+        "time_type": {"type": "string", "enum": ["purchase_time", "delivery_time"], "default": "purchase_time",
+                      "description": "列表按订购时间（默认）或 ERP 实际发货时间筛选。发货模式仅查已发货，不是亚马逊标发时间。"},
+        "start_time": {"type": "string", "description": "列表起点（含），YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"},
+        "end_time": {"type": "string", "description": "列表终点（含）。传时间时起止须一起传，订购跨度最多 31 天，发货最多 30 个完整自然日。"},
         "statuses": {"type": "array", "items": {"type": "integer", "enum": sorted(_STATUSES)},
                      "description": "2 已发货、3 未付款、4 待审核、5 待发货、6 已取消。"},
         "cursor": {"type": "string", "description": "列表续页游标；单店维持原 SID，全店不传 SID。"},
@@ -109,8 +115,11 @@ def _time(value: Any, *, end: bool = False) -> datetime:
 
 def _list_filters(args: dict[str, Any], now: float) -> dict[str, Any]:
     try:
-        if set(args) - {"action", "sid", "start_time", "end_time", "statuses", "length"}:
+        if set(args) - {"action", "sid", "time_type", "start_time", "end_time", "statuses", "length"}:
             raise ValueError("Unknown list filter")
+        mode = args.get("time_type", "purchase_time")
+        if mode not in ("purchase_time", "delivery_time"):
+            raise ValueError("Invalid time type")
         if "start_time" not in args and "end_time" not in args:
             today = datetime.fromtimestamp(now, _BEIJING_TIME).date().isoformat()
             start, end = _time(today), _time(today, end=True)
@@ -124,12 +133,19 @@ def _list_filters(args: dict[str, Any], now: float) -> dict[str, Any]:
         statuses = args.get("statuses", [])
         if not isinstance(statuses, list) or len(statuses) > len(_STATUSES) or any(type(s) is not int or s not in _STATUSES for s in statuses):
             raise ValueError("Invalid status")
+        if mode == "delivery_time":
+            # Both exclusive upstream bounds must still fit inside 31 days.
+            if set(statuses) - {2} or end - start > timedelta(days=31, seconds=-2):
+                raise ValueError("Invalid delivery filters")
+            statuses = [2]
     except (TypeError, ValueError):
         raise invalid() from None
     body = {"length": length,
             "start_time": start.strftime(_TIME_FORMAT), "end_time": end.strftime(_TIME_FORMAT)}
     if statuses:
         body["order_status"] = ",".join(map(str, sorted(set(statuses))))
+    if mode == "delivery_time":
+        body["time_type"] = mode
     return body
 
 
@@ -143,6 +159,21 @@ def _shop_fingerprint(sids: list[int], scope: dict[int, str]) -> str:
 
 def _scope_limit() -> LingxingConfigError:
     return LingxingConfigError("查询范围超出续页限制，请指定店铺或缩短日期。", code="fbm_order_scope_limit")
+
+
+def _checked_page(rows: Any, total: Any, offset: int, length: int) -> tuple[list[dict[str, Any]], int]:
+    if isinstance(total, str) and re.fullmatch(r"[0-9]{1,12}", total):
+        total = int(total)
+    if (type(total) is not int or total < 0 or not isinstance(rows, list)
+            or len(rows) != min(length, max(0, total - offset)) or not all(isinstance(r, dict) for r in rows)):
+        raise _unverified()
+    return rows, total
+
+
+def _erp_time(value: Any) -> str:
+    if type(value) not in (str, int) or not re.fullmatch(r"[1-9][0-9]{0,9}", str(value)):
+        raise ValueError("Invalid ERP timestamp")
+    return datetime.fromtimestamp(int(value), _BEIJING_TIME).strftime(_TIME_FORMAT)
 
 
 def _verify_row(row: Any, sid: int, shop: str, *, detail: bool = False) -> None:
@@ -188,18 +219,132 @@ class AmazonFbmOrders:
         except (LingxingConfigError, TypeError, ValueError):
             raise invalid() from None
 
+    def _amazon_directory(self) -> dict[int, tuple[str, str]]:
+        # Identity lookup only. The directory never grants a member access to a store.
+        stores: dict[int, tuple[str, str]] = {}
+        ids: set[str] = set()
+        expected = None
+        try:
+            for offset in range(0, 2000, 200):
+                data = self.client.post_json(STORE_ENDPOINT, {
+                    "platform_code": [10001], "offset": offset, "length": 200,
+                })["data"]
+                rows, total = _checked_page(data["list"], data["total"], offset, 200)
+                if expected is not None and expected != total:
+                    raise _unverified()
+                expected = total
+                for row in rows:
+                    sid, store = int(_order_number(row["sid"])), _order_number(row["store_id"])
+                    name = row["store_name"].strip().casefold()
+                    if str(row["platform_code"]) != "10001" or not name or sid in stores or store in ids:
+                        raise _unverified()
+                    stores[sid] = (name, store)
+                    ids.add(store)
+                if len(stores) == total:
+                    return stores
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise _unverified() from None
+        raise _scope_limit()
+
+    def _delivery_page(self, sid: int, shop: str, body: dict[str, Any],
+                       directory: dict[int, tuple[str, str]]) -> tuple[list[dict[str, Any]], int, dict[str, str]]:
+        identity = directory.get(sid)
+        if not identity or identity[0] != shop or body.get("pinned_store", identity[1]) != identity[1]:
+            raise _unverified()
+        body["pinned_store"] = identity[1]
+        length = body["length"]
+        offset = (body["page"] - 1) * length
+        start, end = body["start_time"], body["end_time"]
+        data = self.client.post_json(DELIVERY_ENDPOINT, {
+            "platform_code": [10001], "store_id": [identity[1]], "order_status": 6, "include_delete": False,
+            "date_type": "global_delivery_time", "offset": offset, "length": DELIVERY_PAGE_SIZE,
+            "start_time": int(_time(start).replace(tzinfo=_BEIJING_TIME).timestamp()) - 1,
+            "end_time": int(_time(end).replace(tzinfo=_BEIJING_TIME).timestamp()) + 1,
+        })["data"]
+        candidates, total = _checked_page(data["list"], data["total"], offset, DELIVERY_PAGE_SIZE)
+        deliveries: dict[str, str] = {}
+        purchases: dict[str, str] = {}
+        # total/has_more describe the whole result, not just the MCP slice.
+        for row in candidates:
+            _verify_row(row, sid, shop)
+            number = _order_number(row["global_order_no"])
+            delivered = _erp_time(row["global_delivery_time"])
+            if (str(row["store_id"]) != identity[1] or row.get("store_name", shop).strip().casefold() != shop
+                    or str(row.get("platform_code", 10001)) != "10001"
+                    or str(row["status"]) != "6" or str(row["delivery_type"]) != "2"
+                    or not start <= delivered <= end or number in deliveries):
+                raise _unverified()
+            deliveries[number] = delivered
+            purchases[number] = _erp_time(row["global_purchase_time"])
+        selected = dict(list(purchases.items())[:length])
+        return self._resolve_purchases(sid, shop, selected), total, deliveries
+
+    def _resolve_purchases(self, sid: int, shop: str, purchases: dict[str, str]) -> list[dict[str, Any]]:
+        # Resolve only the index hits against the native FBM list. Never use the
+        # shipment window as a purchase filter: orders may have been placed much earlier.
+        resolved: dict[str, dict[str, Any]] = {}
+        requests = 0
+        groups: list[list[str]] = []
+        for number in sorted(purchases, key=purchases.__getitem__):
+            if not groups or _time(purchases[number]) - _time(purchases[groups[-1][0]]) >= timedelta(days=31):
+                groups.append([])
+            groups[-1].append(number)
+        while groups:
+            targets = groups.pop(0)
+            first, last = purchases[targets[0]], purchases[targets[-1]]
+            group = set(targets)
+            page, expected = 1, None
+            while group:
+                if requests >= MAX_RECONCILIATION_PAGES:
+                    raise LingxingConfigError("原生 FBM 核对已达请求上限，未返回部分结果。可减小每页条数；单笔仍超限请在 ERP 核对。",
+                                              code="fbm_reconciliation_limit")
+                requests += 1
+                payload = self.client.post_json(LIST_ENDPOINT, {
+                    "sid": str(sid), "order_status": "2", "start_time": first,
+                    "end_time": last, "page": page, "length": 100,
+                }, parse_float=Decimal)
+                rows, count = _checked_page(payload["data"], payload["total"], (page - 1) * 100, 100)
+                if expected is not None and expected != count:
+                    raise _unverified()
+                expected = count
+                for row in rows:
+                    _verify_row(row, sid, shop)
+                    number = _order_number(row["order_number"])
+                    if number not in targets:
+                        continue
+                    if (number not in group or row["status"] != "已发货"
+                            or row["purchase_time"] != purchases[number]):
+                        raise _unverified()
+                    resolved[number] = row
+                    group.remove(number)
+                if group and page * 100 >= count:
+                    raise _unverified()
+                # If a broad scan cannot finish in budget, bisect outstanding
+                # purchase timestamps. A single timestamp is already minimal.
+                if group and first != last and count - page * 100 > (MAX_RECONCILIATION_PAGES - requests) * 100:
+                    pending = [n for n in targets if n in group]
+                    times = sorted({purchases[n] for n in pending})
+                    pivot = times[len(times) // 2]
+                    groups[:0] = [part for part in ([n for n in pending if purchases[n] < pivot],
+                                                    [n for n in pending if purchases[n] >= pivot]) if part]
+                    break
+                page += 1
+        return [resolved[n] for n in purchases]
+
     def _fetch_page(
         self, member: AuthMatch, sid: int, shop: str, body: dict[str, Any],
-        expected_total: int | None, history: set[str],
+        expected_total: int | None, history: set[str], directory: dict[int, tuple[str, str]] | None = None,
     ) -> tuple[dict[str, Any], list[str]]:
-        payload = self.client.post_json(LIST_ENDPOINT, body, parse_float=Decimal)
         try:
-            rows, total = payload["data"], payload["total"]
-            if isinstance(total, str) and re.fullmatch(r"[0-9]{1,12}", total):
-                total = int(total)
             page, length = body["page"], body["length"]
-            if type(total) is not int or total < 0 or not isinstance(rows, list) or len(rows) != min(length, max(0, total - (page - 1) * length)):
-                raise ValueError("Incomplete page")
+            deliveries = {}
+            if body.get("time_type") == "delivery_time":
+                rows, total, deliveries = self._delivery_page(
+                    sid, shop, body, directory if directory is not None else self._amazon_directory(),
+                )
+            else:
+                payload = self.client.post_json(LIST_ENDPOINT, body, parse_float=Decimal)
+                rows, total = _checked_page(payload["data"], payload["total"], (page - 1) * length, length)
             formatted, seen, fingerprints = [], set(), set()
             expires = int(self.clock()) + REFERENCE_TTL
             for row in rows:
@@ -213,6 +358,8 @@ class AmazonFbmOrders:
                 if not isinstance(numbers, list) or len(numbers) > 100:
                     raise ValueError("Invalid platform order references")
                 data = _project(row, _LIST_FIELDS)
+                if number in deliveries:
+                    data["delivery_time"] = deliveries[number]
                 data["order_number"] = number
                 data.update({"sid": sid, "shop_name": shop})
                 data["platform_order_ids"] = [str(v) for v in numbers if _scalar(v) not in (None, "")]
@@ -228,7 +375,8 @@ class AmazonFbmOrders:
     def _list(self, member: AuthMatch, sid: int, shop: str, args: dict[str, Any]) -> dict[str, Any]:
         body, expected_total, history = self._list_state(member, sid, shop, args)
         data, seen = self._fetch_page(member, sid, shop, body, expected_total, history)
-        data.update({"start_time": body["start_time"], "end_time": body["end_time"]})
+        data.update({"start_time": body["start_time"], "end_time": body["end_time"],
+                     "time_type": body.get("time_type", "purchase_time")})
         data["next_cursor"] = None
         if data["has_more"]:
             if body["page"] >= MAX_PAGES_PER_SHOP:
@@ -268,13 +416,21 @@ class AmazonFbmOrders:
         recheck()
         with scoped_erp_error_view(), openapi_request_budget(30, cached_token_only=True), openapi_request_guard(recheck):
             try:
+                directory = self._amazon_directory() if filters.get("time_type") == "delivery_time" else None
+                if directory is not None:
+                    if any(sid not in directory or directory[sid][0] != shops[sid] for sid in sids):
+                        raise _unverified()
+                    mapping = _shop_fingerprint(sids, {sid: directory[sid][1] for sid in sids})
+                    if "cursor" in args and filters.get("directory_fingerprint") != mapping:
+                        raise LingxingConfigError("亚马逊店铺身份已变化，请重新查询。", code="erp_scope_changed")
+                    filters["directory_fingerprint"] = mapping
                 for _ in range(MAX_SHOP_REQUESTS_PER_CALL):
                     if index >= len(sids):
                         break
                     sid = sids[index]
                     page, expected_total, history = pending if pending is not None else (1, None, [])
                     body = {**filters, "sid": str(sid), "page": page}
-                    data, seen = self._fetch_page(member, sid, shops[sid], body, expected_total, set(history))
+                    data, seen = self._fetch_page(member, sid, shops[sid], body, expected_total, set(history), directory)
                     items = data["items"]
                     if data["has_more"]:
                         if page >= MAX_PAGES_PER_SHOP:
@@ -297,6 +453,7 @@ class AmazonFbmOrders:
         return {"items": items, "scope": "all_authorized", "total": None if has_more else done_total,
                 "store_count": len(sids), "completed_store_count": index, "length": filters["length"],
                 "start_time": filters["start_time"], "end_time": filters["end_time"],
+                "time_type": filters.get("time_type", "purchase_time"),
                 "has_more": has_more, "next_cursor": cursor}
 
     def _detail(

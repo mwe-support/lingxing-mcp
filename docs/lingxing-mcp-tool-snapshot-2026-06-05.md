@@ -1,6 +1,6 @@
 # Lingxing MCP Tool Snapshot
 
-Generated: 2026-12-17 17:25:21
+Generated: 2026-12-18 11:49:13
 Source: LingxingMCPApplication built-in role defaults
 Registered tools: 117
 
@@ -191,7 +191,7 @@ The [Amazon FBM order-management tool](amazon-fbm-orders.md) is eligible only fo
 | 51 | `lingxing_ads_update_sp_keyword` | `manual` | `manual` | keywords | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/manage/putSpKeyword，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 修改 SP 关键词，支持启停和竞价；默认 dry_run，不确认不执行。 |
 | 52 | `lingxing_ads_update_sp_product_ads` | `manual` | `manual` | product_ads | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/manage/putSpProductAds，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 修改 SP 广告商品启用/暂停状态，单次最多 1000 个；默认 dry_run，不确认不执行。 |
 | 53 | `lingxing_ads_update_sp_target` | `manual` | `manual` | targeting_clauses | sid, profile_id, dry_run, confirm | `Manual` | 限流：endpoint /basicOpen/adReport/manage/putSpTarget，1 req/s，burst 1，来源 openapi_docs；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 修改 SP 商品投放，支持启停和竞价；默认 dry_run，不确认不执行。 |
-| 54 | `lingxing_amazon_fbm_orders` | `manual` | `manual` | action | sid, start_time, end_time, statuses, cursor, length, order_ref | `Manual` | 限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。 |
+| 54 | `lingxing_amazon_fbm_orders` | `manual` | `manual` | action | sid, time_type, start_time, end_time, statuses, cursor, length, order_ref | `Manual` | 限流：聚合工具，涉及 4 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 只读查询亚马逊 FBM 自发货订单管理列表和详情。默认按订购时间；delivery_time 按 ERP 发货时间筛选已发货订单，非平台标发。详情使用已授权列表返回的订单引用。 |
 | 55 | `lingxing_amazon_listing` | `endpoint_spec` | `source` | sid, search_value | search_field, exact_search, store_type, listing_update_start_time, listing_update_end_time | `/erp/sc/data/mws/listing` | 限流：endpoint /erp/sc/data/mws/listing，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 查询亚马逊 Listing，可按 MSKU、ASIN 或本地 SKU 搜索，返回 fulfillment_channel_type 配送方式以及 FBA/FBM 库存字段。 |
 | 56 | `lingxing_asin_ads_daily_rollup` | `manual` | `manual` | sid, asin, start_date, end_date | profile_id, attribution_policy | `Manual` | 限流：聚合工具，涉及 6 个 endpoint；最严格为 /basicOpen/baseData/account/list 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。 | 按 ASIN 汇总每日广告指标，采用 balanced 归因。店铺有多个可用 Profile 时，请指定 profile_id。 |
 | 57 | `lingxing_asin_daily_lists` | `manual` | `manual` | sid, event_date, metric_type | asin_type | `Manual` | 限流：endpoint /erp/sc/data/sales_report/asinDailyLists，1 req/s，burst 1，来源 default；该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。 | 按店铺、日期和指标类型拉取 AsinDailyLists。 |
@@ -2721,13 +2721,13 @@ The [Amazon FBM order-management tool](amazon-fbm-orders.md) is eligible only fo
 
 - Origin: `manual`
 - Category: `manual`
-- Description: 只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。
+- Description: 只读查询亚马逊 FBM 自发货订单管理列表和详情。默认按订购时间；delivery_time 按 ERP 发货时间筛选已发货订单，非平台标发。详情使用已授权列表返回的订单引用。
 - Endpoint: `Manual`
 - Docs path: `None`
-- Rate-limit endpoints: /erp/sc/routing/order/Order/getOrderList, /erp/sc/routing/order/Order/getOrderDetail
-- Rate limit: 限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。
+- Rate-limit endpoints: /erp/sc/routing/order/Order/getOrderList, /erp/sc/routing/order/Order/getOrderDetail, /pb/mp/shop/v2/getSellerList, /pb/mp/order/v2/list
+- Rate limit: 限流：聚合工具，涉及 4 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。
 - Required args: action
-- Optional args: sid, start_time, end_time, statuses, cursor, length, order_ref
+- Optional args: sid, time_type, start_time, end_time, statuses, cursor, length, order_ref
 - Input schema:
 
 ```json
@@ -2747,13 +2747,22 @@ The [Amazon FBM order-management tool](amazon-fbm-orders.md) is eligible only fo
       "minimum": 1,
       "description": "列表可省略以逐店查询全部已授权店铺；详情必须传列表行里的 SID。"
     },
+    "time_type": {
+      "type": "string",
+      "enum": [
+        "purchase_time",
+        "delivery_time"
+      ],
+      "default": "purchase_time",
+      "description": "列表按订购时间（默认）或 ERP 实际发货时间筛选。发货模式仅查已发货，不是亚马逊标发时间。"
+    },
     "start_time": {
       "type": "string",
-      "description": "列表订购时间起点，YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"
+      "description": "列表起点（含），YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"
     },
     "end_time": {
       "type": "string",
-      "description": "列表订购时间终点。传时间时起止须一起传，跨度不超过 31 天。"
+      "description": "列表终点（含）。传时间时起止须一起传，订购跨度最多 31 天，发货最多 30 个完整自然日。"
     },
     "statuses": {
       "type": "array",

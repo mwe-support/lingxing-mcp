@@ -587,10 +587,11 @@ class LingxingMCPApplication:
         tools = {
             fbm_orders.TOOL_NAME: ToolDefinition(
                 name=fbm_orders.TOOL_NAME,
-                description="只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。",
+                description="只读查询亚马逊 FBM 自发货订单管理列表和详情。默认按订购时间；delivery_time 按 ERP 发货时间筛选已发货订单，非平台标发。详情使用已授权列表返回的订单引用。",
                 input_schema=fbm_orders.SCHEMA,
                 handler=lambda _: self._call_fbm_orders({}, None),
-                rate_limit_endpoints=(fbm_orders.LIST_ENDPOINT, fbm_orders.DETAIL_ENDPOINT),
+                rate_limit_endpoints=(fbm_orders.LIST_ENDPOINT, fbm_orders.DETAIL_ENDPOINT,
+                                      fbm_orders.STORE_ENDPOINT, fbm_orders.DELIVERY_ENDPOINT),
             ),
             finance_orders.TOOL_NAME: ToolDefinition(
                 name=finance_orders.TOOL_NAME,

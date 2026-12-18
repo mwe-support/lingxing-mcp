@@ -6,13 +6,14 @@ import json
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from lib.lingxing_openapi.amazon_fbm_orders import (
-    DETAIL_ENDPOINT, LIST_ENDPOINT, MAX_SHOP_REQUESTS_PER_CALL, TOOL_NAME, AmazonFbmOrders,
+    DELIVERY_ENDPOINT, DETAIL_ENDPOINT, LIST_ENDPOINT, MAX_SHOP_REQUESTS_PER_CALL, STORE_ENDPOINT,
+    TOOL_NAME, AmazonFbmOrders,
 )
 from lib.lingxing_openapi.audit import MAX_AUDIT_BODY_BYTES, MCPAuditLogger, build_audit_event
 from lib.lingxing_openapi.auth import AuthMatch
@@ -28,6 +29,31 @@ SHOP = 123
 NUM = "103318489501696512"
 ARGS = {"sid": SHOP, "action": "list", "start_time": "2026-11-20", "end_time": "2026-12-15"}
 ALL = {key: value for key, value in ARGS.items() if key != "sid"}
+DELIVERY = {**ARGS, "time_type": "delivery_time", "start_time": "2026-12-15", "statuses": [2]}
+
+
+def timestamp(value):
+    return int(datetime.fromisoformat(value).replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
+
+
+def indexed(*rows):
+    return {"data": {"list": list(rows), "total": str(len(rows))}}
+
+
+def directory():
+    return indexed({"platform_code": "10001", "store_id": "9001", "sid": SHOP, "store_name": "Alpha US"},
+                   {"platform_code": "10001", "store_id": "9002", "sid": SHOP + 1, "store_name": "Beta US"})
+
+
+def shipped(number=NUM):
+    return {"global_order_no": number, "store_id": "9001", "delivery_type": 2, "status": 6,
+            "global_delivery_time": timestamp("2026-12-15 00:00:00"),
+            "global_purchase_time": timestamp("2026-10-01 10:00:00"), "remark": "PRIVATE_ONLY"}
+
+
+def native(*numbers):
+    return {"data": [{"order_number": n, "purchase_time": "2026-10-01 10:00:00",
+                      "status": "已发货", "platform_list": ["0001"]} for n in numbers], "total": len(numbers)}
 
 
 def list_page():
@@ -127,6 +153,211 @@ class AmazonFbmOrdersTests(unittest.TestCase):
         with self.assertRaises(LingxingConfigError):
             engine.call(MEMBER, {**args, "order_ref": issued}, lambda: {SHOP: "alpha us"})
         self.client.post_json.assert_not_called()
+
+    def test_purchase_mode_is_the_unchanged_default(self):
+        self.enable()
+        self.client.post_json.return_value = list_page()
+        a = self.rpc(ARGS)["structuredContent"]["data"]
+        b = self.rpc({**ARGS, "time_type": "purchase_time"})["structuredContent"]["data"]
+        self.assertEqual((a["time_type"], b["time_type"]), ("purchase_time", "purchase_time"))
+        one, two = self.client.post_json.call_args_list
+        self.assertEqual(one, two)
+        self.assertEqual(one.args[0], LIST_ENDPOINT)
+        self.assertNotIn("time_type", one.args[1])
+
+    def test_delivery_limits_candidate_source_and_reconciles_older_native_purchases(self):
+        self.enable()
+        second = str(int(NUM) + 1)
+        late = {**shipped(second), "global_delivery_time": timestamp("2026-12-15 23:59:59")}
+        self.client.post_json.side_effect = [directory(), indexed(shipped(), late), native(second, "99", NUM), detail()]
+        data = self.rpc({k: v for k, v in DELIVERY.items() if k != "statuses"})["structuredContent"]["data"]
+        self.assertEqual((data["time_type"], data["total"]), ("delivery_time", 2))
+        self.assertEqual([(r["order_number"], r["delivery_time"]) for r in data["items"]],
+                         [(NUM, "2026-12-15 00:00:00"), (second, "2026-12-15 23:59:59")])
+        self.assertNotIn("PRIVATE_ONLY", json.dumps(data))
+        catalog, index, fbm = self.client.post_json.call_args_list
+        self.assertEqual(catalog.args[0], STORE_ENDPOINT)
+        self.assertEqual(catalog.args[1]["platform_code"], [10001])
+        self.assertEqual(index.args, (DELIVERY_ENDPOINT, {
+            "platform_code": [10001], "store_id": ["9001"], "order_status": 6, "include_delete": False,
+            "date_type": "global_delivery_time", "offset": 0, "length": 100,
+            "start_time": timestamp("2026-12-15") - 1, "end_time": timestamp("2026-12-16"),
+        }))
+        self.assertEqual(fbm.args, (LIST_ENDPOINT, {
+            "sid": str(SHOP), "order_status": "2", "start_time": "2026-10-01 10:00:00",
+            "end_time": "2026-10-01 10:00:00", "page": 1, "length": 100,
+        }))
+        ref = data["items"][0]["order_ref"]
+        self.assertFalse(self.rpc({"action": "detail", "sid": SHOP, "order_ref": ref})["isError"])
+
+    def test_invalid_delivery_filters_never_send(self):
+        self.enable()
+        for override in ({"statuses": [5]}, {"statuses": [2, 6]}, {"time_type": "global_mark_time"},
+                         {"time_type": None}, {"store_id": "9001"}, {"action": "detail"},
+                         {"start_time": "2026-11-15"}):
+            self.assertTrue(self.rpc({**DELIVERY, **override})["isError"])
+        self.client.post_json.assert_not_called()
+
+    def test_delivery_identity_and_date_mismatches_fail_closed(self):
+        self.enable()
+        bad_catalog = directory()
+        bad_catalog["data"]["list"][1]["store_id"] = "9001"
+        cases = [[bad_catalog], [indexed()], [directory(), indexed(shipped(), shipped())]]
+        for change in ({"store_id": "9002"}, {"platform_code": "10002"}, {"status": 5},
+                       {"delivery_type": 1}, {"global_delivery_time": timestamp("2026-12-16")},
+                       {"global_delivery_time": timestamp("2026-12-15") - 1}, {"global_purchase_time": None}):
+            cases.append([directory(), indexed({**shipped(), **change})])
+        for change in ({"order_number": "999"}, {"status": "待发货"}, {"sid": SHOP + 1},
+                       {"purchase_time": "2026-10-01 10:00:01"}):
+            page = native(NUM)
+            page["data"][0].update(change)
+            cases.append([directory(), indexed(shipped()), page])
+        for responses in cases:
+            with self.subTest(responses=responses):
+                self.client.post_json.side_effect = responses
+                result = self.rpc(DELIVERY)["structuredContent"]
+                self.assertEqual(result["error"]["code"], "fbm_order_unverified")
+                self.assertNotIn("data", result)
+                self.assertNotIn("PRIVATE_ONLY", json.dumps(result))
+
+    def test_delivery_cursor_pins_mode_shop_and_member_in_both_scopes(self):
+        self.enable()
+        second = str(int(NUM) + 1)
+        for single in (True, False):
+            with self.subTest(single=single):
+                self.scope._snapshot = (self.now, {101: (SHOP,)})
+                args = {**DELIVERY, "length": 1}
+                if not single:
+                    del args["sid"]
+                self.client.post_json.side_effect = [directory(), indexed(shipped(), shipped(second)), native(NUM)]
+                data = self.rpc(args)["structuredContent"]["data"]
+                nxt = {"action": "list", "cursor": data["next_cursor"]}
+                if single:
+                    nxt["sid"] = SHOP
+                self.assertTrue(self.rpc(nxt, OTHER)["isError"])
+                self.assertTrue(self.rpc({**nxt, "time_type": "purchase_time"})["isError"])
+                changed = directory()
+                changed["data"]["list"][0]["store_id"] = "9901"
+                self.client.post_json.side_effect = [changed]
+                self.assertTrue(self.rpc(nxt)["isError"])
+                page = indexed(shipped(second))
+                page["data"]["total"] = "2"
+                self.client.post_json.side_effect = [directory(), page, native(second)]
+                final = self.rpc(nxt)["structuredContent"]["data"]
+                self.assertEqual(self.client.post_json.call_args_list[-2].args[1]["offset"], 1)
+                self.assertEqual((final["time_type"], final["total"], final["has_more"]), ("delivery_time", 2, False))
+                self.assertEqual(final["items"][0]["order_number"], second)
+
+    def test_delivery_native_pagination_and_empty_store(self):
+        self.enable()
+        first = native(*(str(i) for i in range(1, 101)))
+        first["total"] = 101
+        last = native(NUM)
+        last["total"] = 101
+        self.client.post_json.side_effect = [directory(), indexed(shipped()), first, last]
+        self.assertFalse(self.rpc(DELIVERY)["isError"])
+        self.assertEqual(self.client.post_json.call_args.args[1]["page"], 2)
+        self.client.post_json.side_effect = [directory(), indexed(), indexed()]
+        data = self.rpc({k: v for k, v in DELIVERY.items() if k != "sid"})["structuredContent"]["data"]
+        self.assertEqual((data["total"], data["completed_store_count"]), (0, 2))
+
+    def test_delivery_reconciliation_limit_never_returns_partial_results(self):
+        self.enable()
+        second = str(int(NUM) + 1)
+        first = native(NUM, *(str(i) for i in range(1, 100)))
+        first["total"] = 101
+        self.client.post_json.side_effect = [directory(), indexed(shipped(), shipped(second)), first]
+        with patch("lib.lingxing_openapi.amazon_fbm_orders.MAX_RECONCILIATION_PAGES", 1):
+            result = self.rpc(DELIVERY)["structuredContent"]
+        self.assertEqual(result["error"]["code"], "fbm_reconciliation_limit")
+        self.assertNotIn("data", result)
+
+    def test_delivery_splits_distant_purchase_days_preserving_index_order(self):
+        self.enable()
+        second = str(int(NUM) + 1)
+        recent = {**shipped(second), "global_purchase_time": timestamp("2026-12-14 12:34:56")}
+        page = native(second)
+        page["data"][0]["purchase_time"] = "2026-12-14 12:34:56"
+        self.client.post_json.side_effect = [directory(), indexed(recent, shipped()), native(NUM), page]
+        rows = self.rpc(DELIVERY)["structuredContent"]["data"]["items"]
+        self.assertEqual([r["order_number"] for r in rows], [second, NUM])
+        self.assertEqual(self.client.post_json.call_args.args[1]["start_time"], "2026-12-14 12:34:56")
+
+    def test_delivery_rejects_invalid_unsliced_tail_before_exposing_totals(self):
+        self.enable()
+        self.scope._snapshot = (self.now, {101: (SHOP,)})
+        for override in ({"sid": SHOP + 1}, {"store_id": "9002"}, {"store_name": "Beta US"},
+                         {"platform_code": "10002"}, {"delivery_type": 1}, {"status": 5},
+                         {"global_delivery_time": timestamp("2026-12-16")}, {"global_order_no": NUM},
+                         {"global_purchase_time": None}):
+            with self.subTest(override=override):
+                self.client.post_json.reset_mock()
+                tail = {**shipped("999"), **override}
+                self.client.post_json.side_effect = [directory(), indexed(shipped(), tail)]
+                result = self.rpc({**DELIVERY, "length": 1})["structuredContent"]
+                self.assertEqual(result["error"]["code"], "fbm_order_unverified")
+                self.assertNotIn("data", result)
+                self.assertEqual(self.client.post_json.call_count, 2)
+
+    def test_delivery_all_cursor_pins_finished_and_unvisited_shops(self):
+        self.enable()
+        args = {k: v for k, v in DELIVERY.items() if k != "sid"}
+        self.client.post_json.side_effect = [directory(), indexed(shipped()), native(NUM)]
+        cursor = self.rpc(args)["structuredContent"]["data"]["next_cursor"]
+        for i in (0, 1):
+            changed = directory()
+            changed["data"]["list"][i]["store_id"] = "9999"
+            self.client.post_json.reset_mock()
+            self.client.post_json.side_effect = [changed]
+            reply = self.rpc({"action": "list", "cursor": cursor})["structuredContent"]
+            self.assertEqual(reply["error"]["code"], "erp_scope_changed")
+            self.assertNotIn("data", reply)
+            self.assertEqual(self.client.post_json.call_count, 1)
+        self.client.post_json.side_effect = [directory(), indexed()]
+        final = self.rpc({"action": "list", "cursor": cursor})["structuredContent"]["data"]
+        self.assertEqual((final["total"], final["has_more"]), (1, False))
+
+    def test_delivery_isolates_single_second_on_busy_purchase_day(self):
+        self.enable()
+        def upstream(path, body, **kwargs):
+            if path == STORE_ENDPOINT:
+                return directory()
+            if path == DELIVERY_ENDPOINT:
+                return indexed(shipped())
+            if body["start_time"] == body["end_time"] == "2026-10-01 10:00:00":
+                return native(NUM)
+            return {**native(*(str(i) for i in range(1, 101))), "total": 1001}
+        self.client.post_json.side_effect = upstream
+        data = self.rpc({**DELIVERY, "length": 1})["structuredContent"]["data"]
+        self.assertEqual(data["items"][0]["order_number"], NUM)
+        self.assertEqual(self.client.post_json.call_count, 3)
+
+    def test_delivery_bisects_over_budget_native_windows(self):
+        self.enable()
+        second = {**shipped("777"), "global_purchase_time": timestamp("2026-10-01 15:00:00")}
+        busy = {**native(*(str(i) for i in range(1, 101))), "total": 1001}
+        last = native("777")
+        last["data"][0]["purchase_time"] = "2026-10-01 15:00:00"
+        self.client.post_json.side_effect = [directory(), indexed(shipped(), second), busy, native(NUM), last]
+        data = self.rpc(DELIVERY)["structuredContent"]["data"]
+        self.assertEqual([r["order_number"] for r in data["items"]], [NUM, "777"])
+        windows = [(c.args[1]["start_time"], c.args[1]["end_time"]) for c in self.client.post_json.call_args_list[2:]]
+        early, late = "2026-10-01 10:00:00", "2026-10-01 15:00:00"
+        self.assertEqual(windows, [(early, late), (early, early), (late, late)])
+
+    def test_delivery_revocation_during_lookup_withholds_results(self):
+        self.enable()
+        def upstream(path, body, **kwargs):
+            if path == STORE_ENDPOINT:
+                return directory()
+            if path == DELIVERY_ENDPOINT:
+                return indexed(shipped())
+            self.scope._snapshot = (self.now, {101: ()})
+            return native(NUM)
+        self.client.post_json.side_effect = upstream
+        result = self.rpc(DELIVERY)
+        self.assertTrue(result["isError"])
+        self.assertNotIn("data", result["structuredContent"])
 
     def test_rejects_wrong_detail_identity_without_leaking(self):
         ref = self.reference()

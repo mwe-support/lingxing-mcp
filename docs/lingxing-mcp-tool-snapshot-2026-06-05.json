@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-17 17:25:21",
+  "generated_at": "2026-12-18 11:49:13",
   "source": "LingxingMCPApplication built-in role defaults",
   "tool_count": 117,
   "roles": {
@@ -3366,12 +3366,13 @@
       "name": "lingxing_amazon_fbm_orders",
       "origin": "manual",
       "category": "manual",
-      "description": "只读查询亚马逊 FBM 自发货订单管理列表和详情。详情使用已授权列表返回的订单引用。",
+      "description": "只读查询亚马逊 FBM 自发货订单管理列表和详情。默认按订购时间；delivery_time 按 ERP 发货时间筛选已发货订单，非平台标发。详情使用已授权列表返回的订单引用。",
       "required_args": [
         "action"
       ],
       "optional_args": [
         "sid",
+        "time_type",
         "start_time",
         "end_time",
         "statuses",
@@ -3383,9 +3384,11 @@
       "docs_path": null,
       "rate_limit_endpoints": [
         "/erp/sc/routing/order/Order/getOrderList",
-        "/erp/sc/routing/order/Order/getOrderDetail"
+        "/erp/sc/routing/order/Order/getOrderDetail",
+        "/pb/mp/shop/v2/getSellerList",
+        "/pb/mp/order/v2/list"
       ],
-      "rate_limit_description": "限流：聚合工具，涉及 2 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。",
+      "rate_limit_description": "限流：聚合工具，涉及 4 个 endpoint；最严格为 /erp/sc/routing/order/Order/getOrderList 1 req/s，burst 1；客户端应按 endpoint 分组排队，避免并发拆分同类查询；完整策略可调用 lingxing_rate_limit_policy。",
       "rate_limit_policies": [
         {
           "endpoint": "/erp/sc/routing/order/Order/getOrderList",
@@ -3404,6 +3407,24 @@
           "enabled": true,
           "wait_timeout_seconds": 60.0,
           "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/pb/mp/shop/v2/getSellerList",
+          "rate_per_second": 1.0,
+          "burst": 1,
+          "source": "conservative",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 按 1 秒 1 次串行调用；客户端不要对同一 endpoint 并发。"
+        },
+        {
+          "endpoint": "/pb/mp/order/v2/list",
+          "rate_per_second": 10.0,
+          "burst": 10,
+          "source": "openapi_docs",
+          "enabled": true,
+          "wait_timeout_seconds": 60.0,
+          "client_guidance": "该 endpoint 允许较高吞吐；客户端并发不应超过 burst=10，长期速率不应超过 10 req/s。"
         }
       ],
       "input_schema": {
@@ -3422,13 +3443,22 @@
             "minimum": 1,
             "description": "列表可省略以逐店查询全部已授权店铺；详情必须传列表行里的 SID。"
           },
+          "time_type": {
+            "type": "string",
+            "enum": [
+              "purchase_time",
+              "delivery_time"
+            ],
+            "default": "purchase_time",
+            "description": "列表按订购时间（默认）或 ERP 实际发货时间筛选。发货模式仅查已发货，不是亚马逊标发时间。"
+          },
           "start_time": {
             "type": "string",
-            "description": "列表订购时间起点，YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"
+            "description": "列表起点（含），YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss。两个时间都省略时默认北京时间当天。"
           },
           "end_time": {
             "type": "string",
-            "description": "列表订购时间终点。传时间时起止须一起传，跨度不超过 31 天。"
+            "description": "列表终点（含）。传时间时起止须一起传，订购跨度最多 31 天，发货最多 30 个完整自然日。"
           },
           "statuses": {
             "type": "array",

@@ -96,6 +96,7 @@ _SAFE_ERROR_MESSAGES = {
     "fbm_order_unverified": "无法验证亚马逊自发货订单的店铺归属或响应格式。",
     "fbm_order_page_changed": "上游分页已变化，请缩短时间范围并从首页重查。",
     "fbm_order_scope_limit": "查询范围超出续页限制，请指定店铺或缩短日期。",
+    "fbm_reconciliation_limit": "原生 FBM 核对已达请求上限，未返回部分结果。可减小每页条数；单笔仍超限请在 ERP 核对。",
     "erp_scope_changed": "ERP 权限在调用期间收窄，已停止请求或返回。",
     "local_rate_limit_timeout": "领星请求正在限流，请稍后重试。",
     "request_budget_exceeded": "领星请求超时，请稍后重试。",
